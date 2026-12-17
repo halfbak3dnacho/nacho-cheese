@@ -992,17 +992,26 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     record(&list.list7, &[wait.global()], &[]);
 }
 
-/// Whether adjacent texture transitions in one `Barrier` call are joined into
-/// one barrier of a rectangular subresource range (default on; `0`, `off`,
-/// `false` or `no` disables). A runtime knob: it does not change any pipeline
-/// blob (`RUNTIME_ONLY` in the manifest).
+/// Whether `LARP_TRANSITION_RUNS`'s value leaves adjacent texture transitions
+/// in one `Barrier` call joined into rectangular runs (default on; `0`,
+/// `off`, `false` or `no` disables, any other value or none leaves it on).
+fn transition_runs_enabled(value: Option<&str>) -> bool {
+    !value
+        .map(|v| v.trim().to_ascii_lowercase())
+        .is_some_and(|v| matches!(v.as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// [`transition_runs_enabled`] for the environment, read once. A runtime knob:
+/// it does not change any pipeline blob (`RUNTIME_ONLY` in the manifest).
 fn transition_runs_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        !std::env::var("LARP_TRANSITION_RUNS")
-            .ok()
-            .map(|v| v.trim().to_ascii_lowercase())
-            .is_some_and(|v| matches!(v.as_str(), "0" | "off" | "false" | "no"))
+        let on = transition_runs_enabled(std::env::var("LARP_TRANSITION_RUNS").ok().as_deref());
+        tracing::info!(
+            "adjacent texture transitions in one Barrier call: {} (LARP_TRANSITION_RUNS)",
+            if on { "joined into runs" } else { "left separate" }
+        );
+        on
     })
 }
 
@@ -1046,10 +1055,6 @@ fn adjacent_transition(a: &Texture, b: &Texture) -> Option<Texture> {
     extended.then_some(joined)
 }
 
-fn transition_runs(textures: &[Texture]) -> std::borrow::Cow<'_, [Texture]> {
-    transition_runs_with(textures, transition_runs_on())
-}
-
 fn transition_runs_with(textures: &[Texture], enabled: bool) -> std::borrow::Cow<'_, [Texture]> {
     use std::borrow::Cow;
     if textures.len() < 2 || !enabled {
@@ -1071,13 +1076,37 @@ fn transition_runs_with(textures: &[Texture], enabled: bool) -> std::borrow::Cow
         }
         runs.push(next);
     }
+    #[cfg(feature = "diagnostics")]
+    stats::add(stats::TRANSITION_RUNS_JOINED, (textures.len() - runs.len()) as u64);
     Cow::Owned(runs)
 }
 
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
-    let runs = transition_runs(textures);
+    record_with(
+        |groups| {
+            // SAFETY: an open list; `Global` has `D3D12_GLOBAL_BARRIER`'s layout
+            // and `Texture` `D3D12_TEXTURE_BARRIER`'s, the barriers outlive the
+            // call, and the textures they borrow are held by the caller.
+            unsafe { list7.Barrier(groups) };
+        },
+        globals,
+        textures,
+        transition_runs_on(),
+    );
+}
+
+/// [`record`]'s grouping, with the barrier call and the knob's value given:
+/// adjacent textures joined into runs when `enabled`, and a group of each
+/// kind of barrier there is (none when both are empty).
+fn record_with(
+    barrier: impl FnOnce(&[D3D12_BARRIER_GROUP]),
+    globals: &[Global],
+    textures: &[Texture],
+    enabled: bool,
+) {
+    let runs = transition_runs_with(textures, enabled);
     let textures = runs.as_ref();
     let mut groups = [D3D12_BARRIER_GROUP::default(), D3D12_BARRIER_GROUP::default()];
     let mut count = 0;
@@ -1097,10 +1126,7 @@ fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Te
         };
         count += 1;
     }
-    // SAFETY: an open list; `Global` has `D3D12_GLOBAL_BARRIER`'s layout
-    // and `Texture` `D3D12_TEXTURE_BARRIER`'s, the barriers outlive the
-    // call, and the textures they borrow are held by the caller.
-    unsafe { list7.Barrier(&groups[..count]) };
+    barrier(&groups[..count]);
 }
 
 /// A title call `(count, groups)` on `list`: read, and recorded as one
@@ -1519,7 +1545,8 @@ pub(crate) mod stats {
     pub(crate) const TWINS_IN: usize = 31;
     pub(crate) const TWINS_OUT: usize = 32;
     pub(crate) const TWINS_NOT: usize = 33;
-    const COUNTERS: usize = 34;
+    pub(crate) const TRANSITION_RUNS_JOINED: usize = 34;
+    const COUNTERS: usize = 35;
 
     static COUNT: [AtomicU64; COUNTERS] = [const { AtomicU64::new(0) }; COUNTERS];
     /// Entries by their four values (all read, kept or not).
@@ -1599,6 +1626,11 @@ pub(crate) mod stats {
             c[UNKNOWN_VALUES],
             others as f64 / frames,
             objects.len().saturating_sub(1),
+        );
+        tracing::debug!(
+            "  adjacent texture transitions joined into rectangular runs per frame: {:.1} texture entries merged away \
+             (LARP_TRANSITION_RUNS)",
+            c[TRANSITION_RUNS_JOINED],
         );
         tracing::debug!(
             "  the layer's own on title textures per frame: {:.1} subresource ranges taken to a copy layout and back at \
@@ -1839,6 +1871,108 @@ mod tests {
         ];
         let unchanged = transition_runs_with(&planes, true);
         assert_eq!(unchanged.as_ptr(), planes.as_ptr());
+    }
+
+    #[test]
+    fn transition_runs_switch_parsing() {
+        for value in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("1"),
+            Some("on"),
+            Some("true"),
+            Some("yes"),
+            Some("garbage"),
+        ] {
+            assert!(transition_runs_enabled(value), "{value:?}");
+        }
+        for value in [
+            Some("0"),
+            Some("off"),
+            Some("false"),
+            Some("no"),
+            Some(" OFF "),
+            Some("False"),
+            Some("NO"),
+        ] {
+            assert!(!transition_runs_enabled(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn transition_runs_join_later_planes_and_never_reverse_or_zero_plane_counts() {
+        let plane = |mip: u32| Texture {
+            sub: [mip, 1, 0, 1, 1, 2],
+            ..transition(mip, 0)
+        };
+        let planes = [plane(1), plane(2)];
+        let joined = transition_runs_with(&planes, true);
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0].sub, [1, 2, 0, 1, 1, 2]);
+
+        let reversed = [transition(1, 0), transition(0, 0)];
+        let unchanged = transition_runs_with(&reversed, true);
+        assert_eq!(unchanged.as_ptr(), reversed.as_ptr());
+
+        let zero_planes = [
+            Texture {
+                sub: [0, 1, 0, 1, 0, 0],
+                ..transition(0, 0)
+            },
+            Texture {
+                sub: [1, 1, 0, 1, 0, 0],
+                ..transition(1, 0)
+            },
+        ];
+        let unchanged = transition_runs_with(&zero_planes, true);
+        assert_eq!(unchanged.as_ptr(), zero_planes.as_ptr());
+    }
+
+    #[test]
+    fn record_joins_plane_runs_into_one_texture_group() {
+        let input = [
+            Texture {
+                sub: [1, 1, 0, 1, 1, 2],
+                ..transition(1, 0)
+            },
+            Texture {
+                sub: [2, 1, 0, 1, 1, 2],
+                ..transition(2, 0)
+            },
+        ];
+        let capture = |enabled: bool| {
+            let mut seen: Vec<Vec<Texture>> = Vec::new();
+            record_with(
+                |groups| {
+                    for group in groups {
+                        assert_eq!(group.Type, D3D12_BARRIER_TYPE_TEXTURE);
+                        // SAFETY: the group's type says the union holds
+                        // `pTextureBarriers`, whose pointer and count describe
+                        // the texture barriers `record_with` holds for this call.
+                        let textures = unsafe {
+                            let pointer = group.Anonymous.pTextureBarriers;
+                            assert!(!pointer.is_null());
+                            std::slice::from_raw_parts(pointer.cast::<Texture>(), group.NumBarriers as usize)
+                        };
+                        seen.push(textures.to_vec());
+                    }
+                },
+                &[],
+                &input,
+                enabled,
+            );
+            seen
+        };
+        let on = capture(true);
+        assert_eq!(on.len(), 1);
+        assert_eq!(on[0].len(), 1);
+        assert_eq!(on[0][0].sub, [1, 2, 0, 1, 1, 2]);
+        let off = capture(false);
+        assert_eq!(off.len(), 1);
+        assert_eq!(off[0].len(), 2);
+        assert_eq!(off[0][0].sub, input[0].sub);
+        assert_eq!(off[0][1].sub, input[1].sub);
     }
 
     #[test]
