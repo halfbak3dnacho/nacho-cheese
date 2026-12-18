@@ -97,10 +97,11 @@ const ABOUT_ROWS: usize = 2;
 /// Rows of when its change takes effect.
 const EFFECT_ROWS: usize = 2;
 
-const PAGE_COUNT: usize = 3;
+const PAGE_COUNT: usize = 4;
 const TAB_PICTURE: usize = 0;
 const TAB_CONTROLS: usize = 1;
-const TAB_UNTESTED: usize = 2;
+const TAB_TESTED: usize = 2;
+const TAB_UNTESTED: usize = 3;
 
 /// Look sensitivity multiplier presets offered in `F10 -> Controls`.
 const SENS_STEPS: &[f32] = &[
@@ -261,10 +262,11 @@ pub(super) fn switch_style(s: &mut State) {
     set_value(s, "style", Some(if to { "classic" } else { "new" }));
 }
 
-/// The options of a settings page (`TAB_PICTURE` or `TAB_UNTESTED`), by index.
+/// The options of a settings page (`TAB_PICTURE`, `TAB_TESTED` or `TAB_UNTESTED`), by index.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     let target = match page {
         TAB_PICTURE => Page::Picture,
+        TAB_TESTED => Page::Tested,
         TAB_UNTESTED => Page::Untested,
         _ => return Vec::new(),
     };
@@ -1032,9 +1034,10 @@ pub(super) fn setting_about(def: &larp_game::settings::Setting) -> &str {
 
 /// The tabs' names, as message keys. The Controls tab shares its name with
 /// the new look's (`look.tab.controls`), which every locale translates.
-const PAGE_NAMES: [&str; 3] = [
+const PAGE_NAMES: [&str; 4] = [
     "menu.page.picture",
     "look.tab.controls",
+    "menu.page.tested",
     "menu.page.untested",
 ];
 
@@ -1288,6 +1291,7 @@ fn show_classic(s: &State) {
     rows.push(title_row(page));
     let about_page = match page {
         TAB_PICTURE => larp_core::i18n::text("menu.page_about.picture"),
+        TAB_TESTED => larp_core::i18n::text("menu.page_about.tested"),
         _ => larp_core::i18n::text("menu.page_about.untested"),
     };
     rows.push(row(
@@ -1434,7 +1438,8 @@ fn show_classic(s: &State) {
 
 #[cfg(test)]
 mod page_name_tests {
-    use super::PAGE_NAMES;
+    use super::{PAGE_NAMES, TAB_TESTED, on_page};
+    use larp_game::settings::SETTINGS;
 
     #[test]
     fn every_tab_name_is_a_message_the_locales_have() {
@@ -1444,6 +1449,47 @@ mod page_name_tests {
                 "{key} is in no locale"
             );
         }
+    }
+
+    #[test]
+    fn the_tested_tab_lists_the_eleven_live_run_settings() {
+        let opts = SETTINGS
+            .iter()
+            .map(|def| super::super::Opt {
+                def,
+                wanted: None,
+                running: None,
+                queued: None,
+                title: None,
+                env: None,
+            })
+            .collect();
+        let s = super::super::State {
+            path: std::path::PathBuf::new(),
+            file: super::super::file::File::parse(""),
+            opts,
+            menu: super::super::menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        let keys: Vec<&str> = on_page(&s, TAB_TESTED).iter().map(|&i| s.opts[i].def.key).collect();
+        assert_eq!(
+            keys,
+            [
+                "bvh_quality",
+                "texture_distance_low_mat",
+                "texture_distance_distant",
+                "texture_distance_far_1",
+                "texture_distance_far_2",
+                "texture_distance_far_3",
+                "texture_distance_far_4",
+                "ssro_sample_count",
+                "water_reflection_res_x",
+                "water_reflection_res_y",
+                "water_reflection_ssr",
+            ]
+        );
     }
 }
 

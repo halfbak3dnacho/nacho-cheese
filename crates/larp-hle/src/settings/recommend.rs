@@ -885,7 +885,7 @@ mod tests {
                         let def = SETTINGS.iter().find(|s| s.key == l.key).unwrap_or_else(|| panic!("{}: not an option", l.key));
                         assert!(crate::settings::parse(def, l.value).is_some(), "{} = {}: not a value", l.key, l.value);
                         // A line a player cannot see is a line too many.
-                        assert!(matches!(def.page, Page::Picture | Page::Untested));
+                        assert!(matches!(def.page, Page::Picture | Page::Tested | Page::Untested));
                     }
                     Place::Menu if l.key == "console" => assert!(matches!(l.value, "series-s" | "series-x")),
                     Place::Menu => {

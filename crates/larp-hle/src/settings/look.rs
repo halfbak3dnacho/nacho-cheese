@@ -222,7 +222,7 @@ fn tabs(s: &State) -> Vec<Tab> {
     tabs[0].sections.push(Section { title: "look.section.other", items: other });
     let mut untested: Vec<Vec<Item>> = vec![Vec::new(); UNTESTED_TABS.len()];
     for (o, opt) in s.opts.iter().enumerate() {
-        if opt.def.page == Page::Untested {
+        if opt.def.page == Page::Untested || opt.def.page == Page::Tested {
             untested[untested_tab(opt.def.key)].push(Item::Opt(o));
         }
     }

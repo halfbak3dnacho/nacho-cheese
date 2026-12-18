@@ -33,6 +33,9 @@ $cscArgs = @(
 & $csc @cscArgs
 if ($LASTEXITCODE -ne 0) { throw "launcher compile failed ($LASTEXITCODE)" }
 Write-Host ("built " + $exe + " (" + (Get-Item -LiteralPath $exe).Length + " bytes)")
+$self = Start-Process -FilePath $exe -ArgumentList '--self-test' -Wait -PassThru
+if ($self.ExitCode -ne 0) { throw "launcher self-test failed ($($self.ExitCode))" }
+Write-Host 'self-test: pass'
 
 # 3) render launcher preview PNGs headlessly via the launcher's --preview switch
 $preview = Join-Path $here 'preview'

@@ -2,10 +2,12 @@
 
 Custom WinForms launcher source for the Nacho Cheese high-tier package.
 
-- `NachoCheeseLauncher.cs` - launcher UI and launch logic (C# 5, .NET Framework `csc.exe`).
-  It reads `game-dir.txt` (and writes it when the game folder is chosen), then starts
-  `bin\larp.exe launch` in the package folder. The native launcher applies the Nacho Cheese
-  RX 9060 XT defaults and reads `options.ini` / `user.env`.
+- `NachoCheeseLauncher.cs` - launcher UI, Options overlay and launch logic (C# 5, .NET Framework
+  `csc.exe`). It reads `game-dir.txt` (and writes it when the game folder is chosen), then starts
+  `bin\larp.exe launch` in the package folder. The Options overlay cycles frame rate
+  (`30/40/60`), stream budget (`6236/3977/2500/default`), controls/prompts (`Auto`, `Xbox pad`,
+  `PlayStation pad`, `Keyboard + mouse`) and FSR frame generation (`default/3.1`), saving
+  `options.ini` or `user.env` immediately. `--self-test` exercises the file helpers.
 - `MakeIcon.cs` - generates the Sol-palette chip icon (`assets/nacho-cheese.ico`), icon PNGs
   and the wide banner (`assets/nacho-cheese-banner.png`).
 - `build.ps1` - builds `dist\Play Nacho Cheese.exe`, regenerates the icon assets and renders
