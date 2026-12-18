@@ -273,3 +273,59 @@ fn hoisted_user_data_takes_the_first_root_indices_in_stage_order() {
         assert_eq!(unsafe { p.Anonymous.Constants.Num32BitValues }, dwords);
     }
 }
+
+/// Feeds one subobject whose data is a u32 (kind 16: depth-stencil format).
+fn feed_depth_format(state: &mut GraphicsState, value: u32) -> bool {
+    let mut buf = [0u64; 2];
+    let bytes = buf.as_mut_ptr().cast::<u8>();
+    // SAFETY: the buffer holds the 4-byte kind at +0 and the 4-byte value at +4,
+    // as `GraphicsState::read` takes them.
+    unsafe {
+        bytes.cast::<u32>().write_unaligned(16);
+        bytes.add(4).cast::<u32>().write_unaligned(value);
+        state.read(16, bytes)
+    }
+}
+
+#[test]
+fn scale_depth_bias_scales_only_the_16_bit_stand_in() {
+    use super::scale_depth_bias;
+    assert_eq!(scale_depth_bias(10, true), 2560);
+    assert_eq!(scale_depth_bias(-10, true), -2560);
+    assert_eq!(scale_depth_bias(0, true), 0);
+    assert_eq!(scale_depth_bias(i32::MAX, true), i32::MAX);
+    assert_eq!(scale_depth_bias(i32::MIN, true), i32::MIN);
+    assert_eq!(scale_depth_bias(10, false), 10);
+    assert_eq!(scale_depth_bias(-10, false), -10);
+}
+
+#[test]
+fn d16_depth_format_scales_the_host_bias_and_keys_the_state() {
+    let mut state = GraphicsState::default();
+    state.rasterizer.DepthBias = 10;
+    state.rasterizer.SlopeScaledDepthBias = 1.5;
+    state.rasterizer.DepthBiasClamp = 0.25;
+    assert!(feed_depth_format(&mut state, 45));
+    assert!(!state.dsv_was_d16);
+    assert_eq!(state.host_rasterizer().DepthBias, 10);
+    let d24 = state.describe();
+    assert!(!d24.ends_with(" d16"));
+
+    for f in [118u32, 119, 120] {
+        assert!(feed_depth_format(&mut state, f));
+        assert!(state.dsv_was_d16, "format {f}");
+        assert_eq!(state.depth_format.0 as u32, crate::resource::pc_format(f));
+        let r = state.host_rasterizer();
+        assert_eq!(r.DepthBias, 2560);
+        assert_eq!(r.SlopeScaledDepthBias, 1.5);
+        assert_eq!(r.DepthBiasClamp, 0.25);
+        assert!(state.describe().ends_with(" d16"));
+    }
+    // Same host depth format as the 24-bit state, but a different key.
+    assert!(feed_depth_format(&mut state, 118));
+    assert_ne!(state.describe(), d24);
+    // A later non-16-bit depth format clears the flag and the suffix.
+    assert!(feed_depth_format(&mut state, 45));
+    assert!(!state.dsv_was_d16);
+    assert_eq!(state.describe(), d24);
+}
