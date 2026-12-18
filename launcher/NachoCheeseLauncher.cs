@@ -22,6 +22,7 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
 using System.IO;
+using System.Management;
 using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
@@ -451,8 +452,8 @@ internal static class LauncherRenderer
                 ProfileRow row = s.Rows[i];
                 float cy = rowTop + (i + 0.5f) * rowH;
                 Color vc = row.Kind == 1 ? t.Live : (row.Kind == 2 ? t.Fixed : t.Text);
-                Text(g, row.Label, lf, t.Muted, new RectangleF(r.X + 18f, cy - 14f, 245f, 28f), StringAlignment.Near);
-                Text(g, row.Value, vf, vc, new RectangleF(r.X + 255f, cy - 14f, r.Width - 255f - 18f, 28f), StringAlignment.Far);
+                Text(g, row.Label, lf, t.Muted, new RectangleF(r.X + 18f, cy - 14f, 190f, 28f), StringAlignment.Near);
+                Text(g, row.Value, vf, vc, new RectangleF(r.X + 200f, cy - 14f, r.Width - 200f - 18f, 28f), StringAlignment.Far);
                 if (i < s.Rows.Count - 1)
                 {
                     using (Pen dash = new Pen(Color.FromArgb(120, t.Line), 1f))
@@ -794,6 +795,8 @@ internal sealed class LauncherForm : Form
     string _fsrFg = "default";
     string _controlsPreset = "xbox";
     string _controlsDetail = "Xbox pad";
+    volatile string _gpuName = "GPU not detected";
+    bool _gpuStarted = false;
     System.Windows.Forms.Timer _statusTimer;
     float _scale = 1f;
     bool _dragging = false;
@@ -804,6 +807,7 @@ internal sealed class LauncherForm : Form
     {
         _root = root;
         _theme = NachoTheme.Find("sol");
+        _gpuName = "Detecting GPU...";
 
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
@@ -1005,6 +1009,7 @@ internal sealed class LauncherForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        StartGpuDetection();
         if (!_autoPrompted)
         {
             _autoPrompted = true;
@@ -1013,6 +1018,40 @@ internal sealed class LauncherForm : Form
                 BeginInvoke((MethodInvoker)delegate { PromptForGameDir(); });
             }
         }
+    }
+
+    void StartGpuDetection()
+    {
+        if (_gpuStarted) return;
+        _gpuStarted = true;
+        // Started from OnShown so the window handle exists before the worker
+        // tries to hand the result back to the UI thread. If the handle is
+        // gone (or not ready yet), write the field directly and let the next
+        // paint read it.
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate
+        {
+            string gpu = Program.DetectGpu();
+            try
+            {
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (IsDisposed) return;
+                        _gpuName = gpu;
+                        Invalidate();
+                    });
+                }
+                else
+                {
+                    _gpuName = gpu;
+                }
+            }
+            catch
+            {
+                _gpuName = gpu;
+            }
+        });
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
@@ -1040,7 +1079,7 @@ internal sealed class LauncherForm : Form
     {
         ViewState s = new ViewState();
         s.Theme = _theme;
-        s.Rows.Add(new ProfileRow("BUILD / TIER", "High tier \u00b7 default", 0));
+        s.Rows.Add(new ProfileRow("GPU / TIER", _gpuName, 0));
         s.Rows.Add(new ProfileRow("CONSOLE / RT", "Series X default \u00b7 RT on", 0));
         s.Rows.Add(new ProfileRow("FRAME RATE", _frameRate + " fps", 0));
         s.Rows.Add(new ProfileRow("STREAM BUDGET", BudgetLabel(), 0));
@@ -1480,6 +1519,19 @@ internal static class Program
             File.WriteAllText(Path.Combine(dir, "user.env"), "LARP_CONTROLS=\"pad\"\r\nLARP_PROMPTS=\r\n", new UTF8Encoding(false));
             if (ReadEffectiveEnv(dir, "LARP_CONTROLS", "auto") != "pad") return 19;
             if (ReadEffectiveEnv(dir, "LARP_PROMPTS", "xbox") != "") return 20;
+            int igpu = GpuScore("AMD Radeon(TM) Graphics", "PCI\\VEN_1002&DEV_164E", "Advanced Micro Devices, Inc.", 1920, 536870912);
+            int dgpu = GpuScore("AMD Radeon RX 9060 XT", "PCI\\VEN_1002&DEV_7590", "Advanced Micro Devices, Inc.", 0, 4293918720);
+            int nv = GpuScore("NVIDIA GeForce RTX 5070 Ti Laptop GPU", "PCI\\VEN_10DE&DEV_2C59", "NVIDIA", 0, 4293918720);
+            if (dgpu <= igpu) return 21;
+            if (nv <= igpu) return 22;
+            // GpuScore covers the hybrid adapter choice; the UI-thread hand-off
+            // in LauncherForm.StartGpuDetection is not covered by this headless test.
+            int vega8 = GpuScore("AMD Radeon(TM) Vega 8 Graphics", "PCI\\VEN_1002&DEV_15D8", "Advanced Micro Devices, Inc.", 1920, 536870912);
+            int vega64 = GpuScore("AMD Radeon RX Vega 64", "PCI\\VEN_1002&DEV_687F", "Advanced Micro Devices, Inc.", 0, 4293918720);
+            if (vega64 <= vega8) return 23;
+            int arc770 = GpuScore("Intel(R) Arc(TM) A770 Graphics", "PCI\\VEN_8086&DEV_56A0", "Intel Corporation", 0, 4293918720);
+            int arcIgpu = GpuScore("Intel(R) Arc(TM) Graphics", "PCI\\VEN_8086&DEV_7D55", "Intel Corporation", 1920, 0);
+            if (arc770 <= arcIgpu) return 24;
             return 0;
         }
         catch { return 99; }
@@ -1759,6 +1811,98 @@ internal static class Program
         return "";
     }
 
+    // Score a Win32_VideoController adapter for the GPU / TIER row. Discrete
+    // PCI adapters beat integrated display adapters even when the integrated
+    // one is driving the panel on a hybrid laptop, where the high-tier build
+    // belongs on the discrete GPU.
+    internal static int GpuScore(string name, string pnp, string compat, uint resolution, long adapterRam)
+    {
+        string lower = (name ?? "").ToLowerInvariant();
+        int score = 0;
+        if ((pnp ?? "").StartsWith("PCI\\VEN_", StringComparison.OrdinalIgnoreCase)) score += 2;
+        if ((pnp ?? "").StartsWith("PCI\\VEN_1002", StringComparison.OrdinalIgnoreCase) ||
+            (pnp ?? "").StartsWith("PCI\\VEN_10DE", StringComparison.OrdinalIgnoreCase) ||
+            (pnp ?? "").StartsWith("PCI\\VEN_8086", StringComparison.OrdinalIgnoreCase)) score += 1;
+        bool integrated = lower.Contains("uhd graphics") || lower.Contains("hd graphics") ||
+            lower.Contains("iris") || lower.Contains("radeon(tm) graphics") ||
+            lower.Contains("radeon graphics") || (lower.Contains("vega") && !lower.Contains("rx vega") &&
+            !lower.Contains("vega 56") && !lower.Contains("vega 64")) ||
+            lower.Contains("780m") || lower.Contains("760m") || lower.Contains("680m") ||
+            lower.Contains("arc(tm) graphics") || lower.Contains("arc graphics");
+        bool discrete = lower.Contains("geforce") || lower.Contains("rtx") || lower.Contains("gtx") ||
+            lower.Contains("radeon rx") || lower.Contains("radeon pro") ||
+            lower.Contains("arc a") || lower.Contains("arc b") ||
+            lower.Contains("arc(tm) a") || lower.Contains("arc(tm) b") ||
+            lower.Contains("arc pro") || lower.Contains("arc(tm) pro") || lower.Contains("quadro");
+        if (discrete) score += 4;
+        if (integrated) score -= 4;
+        if (adapterRam > (2L << 30)) score += 1;
+        if (resolution > 0) score += 1;
+        string c = compat ?? "";
+        if (c.IndexOf("Advanced Micro Devices", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            c.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            c.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            c.IndexOf("Intel", StringComparison.OrdinalIgnoreCase) >= 0)
+            score += 1;
+        return score;
+    }
+
+    internal static string DetectGpu()
+    {
+        if (!string.IsNullOrEmpty(CACHED_GPU)) return CACHED_GPU;
+        string detected = "GPU not detected";
+        try
+        {
+            using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
+                "SELECT Name, AdapterCompatibility, CurrentHorizontalResolution, PNPDeviceID FROM Win32_VideoController"))
+            using (ManagementObjectCollection results = searcher.Get())
+            {
+                string fallback = "";
+                string best = "";
+                int bestScore = -1;
+                foreach (ManagementObject mo in results)
+                {
+                    using (mo)
+                    {
+                        string name = Convert.ToString(mo["Name"] ?? "").Trim();
+                        if (name.Length == 0) continue;
+                        string lower = name.ToLowerInvariant();
+                        if (lower.Contains("microsoft basic") || lower.Contains("remote display") ||
+                            lower.Contains("indirect display") || lower.Contains("virtual") ||
+                            lower.Contains("parsec") || lower.Contains("meta virtual"))
+                            continue;
+                        if (fallback.Length == 0) fallback = name;
+                        string pnp = Convert.ToString(mo["PNPDeviceID"] ?? "");
+                        string compat = Convert.ToString(mo["AdapterCompatibility"] ?? "");
+                        uint resolution = 0;
+                        try
+                        {
+                            object res = mo["CurrentHorizontalResolution"];
+                            if (res != null) resolution = Convert.ToUInt32(res);
+                        }
+                        catch { }
+                        long ram = 0;
+                        try
+                        {
+                            object ramObj = mo["AdapterRAM"];
+                            if (ramObj != null) ram = Convert.ToInt64(ramObj);
+                        }
+                        catch { }
+                        int score = GpuScore(name, pnp, compat, resolution, ram);
+                        if (score > bestScore) { bestScore = score; best = name; }
+                    }
+                }
+                if (best.Length > 0) detected = best;
+                else if (fallback.Length > 0) detected = fallback;
+            }
+        }
+        catch { }
+        CACHED_GPU = detected;
+        return detected;
+    }
+
+    static string CACHED_GPU = "";
+
     internal static void CopyDirectory(string source, string dest)
     {
         Directory.CreateDirectory(dest);
@@ -1774,7 +1918,7 @@ internal static class Program
     {
         ViewState s = new ViewState();
         s.Theme = theme;
-        s.Rows.Add(new ProfileRow("BUILD / TIER", "High tier \u00b7 default", 0));
+        s.Rows.Add(new ProfileRow("GPU / TIER", DetectGpu(), 0));
         s.Rows.Add(new ProfileRow("CONSOLE / RT", "Series X default \u00b7 RT on", 0));
         s.Rows.Add(new ProfileRow("FRAME RATE", "60 fps", 0));
         s.Rows.Add(new ProfileRow("STREAM BUDGET", "6236 MB", 0));

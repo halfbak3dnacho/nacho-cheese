@@ -26,7 +26,7 @@ $cscArgs = @(
     '/nologo', '/codepage:65001', '/optimize+', '/target:winexe', '/platform:x64',
     ('/win32icon:' + (Join-Path $here 'assets\nacho-cheese.ico')),
     ('/win32manifest:' + (Join-Path $here 'app.manifest')),
-    '/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll',
+    '/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Management.dll', '/r:System.Windows.Forms.dll',
     ('/out:' + $exe),
     (Join-Path $here 'NachoCheeseLauncher.cs')
 )
