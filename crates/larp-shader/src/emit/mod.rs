@@ -1327,7 +1327,7 @@ fn emit_program(
             .map(|(n, &w)| {
                 let mut s = StaticSampler::from_words(w);
                 if l.cmp_samplers >> n & 1 != 0 {
-                    s.filter |= 0x80;
+                    s.filter = comparison_filter(s.filter, !host_nvidia());
                 }
                 s
             })
@@ -1344,6 +1344,20 @@ fn emit_program(
         slot_views: l.slot_views,
     };
     Ok((shader, wave_size))
+}
+
+/// A static sampler's filter as a comparison sampler takes it: D3D12's
+/// COMPARISON reduction (`0x80`) in place of the console sampler's own
+/// reduction. A MINIMUM (`0x100`) or MAXIMUM (`0x180`) reduction otherwise
+/// stays in the filter when the bit is ORed in, and MINIMUM (0x100) becomes
+/// MAXIMUM (0x100 | 0x80 = 0x180). `fixed` is false on NVIDIA hosts, which
+/// keep the old OR (VIctory Bogdy V2.5.0's cmp_sampler_fix default).
+pub fn comparison_filter(filter: u32, fixed: bool) -> u32 {
+    if fixed {
+        (filter & !0x180) | 0x80
+    } else {
+        filter | 0x80
+    }
 }
 
 /// Per-element interpolation modes from a console container's `PSV0` part,
@@ -1599,6 +1613,35 @@ mod no_live_quads_tests {
                 let takes_some = asked.takes(amd, A) || asked.takes(amd, B);
                 assert_eq!(asked.key(amd).is_some(), takes_some, "{value:?} amd={amd}");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod comparison_filter_tests {
+    use super::comparison_filter;
+
+    // D3D12 filter bits: 0x15 = MIN_MAG_MIP_LINEAR, 0x80 = COMPARISON,
+    // 0x100 = MINIMUM, 0x180 = MAXIMUM reduction; 0x95 = COMPARISON_LINEAR.
+    #[test]
+    fn replaces_min_and_max_reduction_with_the_comparison_reduction() {
+        // MINIMUM (0x115): the old OR made it MAXIMUM (0x195).
+        assert_eq!(comparison_filter(0x115, true), 0x95);
+        assert_eq!(comparison_filter(0x115, false), 0x195);
+        // MAXIMUM (0x195) becomes COMPARISON (0x95).
+        assert_eq!(comparison_filter(0x195, true), 0x95);
+        assert_eq!(comparison_filter(0x195, false), 0x195);
+    }
+
+    #[test]
+    fn standard_and_existing_comparison_filters_are_unchanged_from_the_old_or() {
+        for filter in [0x01, 0x15, 0x55, 0x80, 0x81, 0x95, 0xd5] {
+            assert_eq!(
+                comparison_filter(filter, true),
+                comparison_filter(filter, false),
+                "{filter:#x}"
+            );
+            assert_eq!(comparison_filter(filter, true), filter | 0x80, "{filter:#x}");
         }
     }
 }
