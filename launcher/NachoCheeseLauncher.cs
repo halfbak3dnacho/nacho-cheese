@@ -796,6 +796,7 @@ internal sealed class LauncherForm : Form
     string _controlsPreset = "xbox";
     string _controlsDetail = "Xbox pad";
     volatile string _gpuName = "GPU not detected";
+    volatile string _gpuTier = "";
     bool _gpuStarted = false;
     System.Windows.Forms.Timer _statusTimer;
     float _scale = 1f;
@@ -866,6 +867,12 @@ internal sealed class LauncherForm : Form
             string p = promptAuto ? "auto prompts" : (prompts == "playstation" ? "PlayStation prompts" : (prompts == "keys" ? "key prompts" : (prompts == "xbox" ? "Xbox prompts" : prompts)));
             _controlsDetail = c + " \u00b7 " + p;
         }
+    }
+
+    string GpuTierLabel()
+    {
+        if (_gpuTier.Length == 0) return _gpuName;
+        return _gpuName + " \u00b7 " + Program.TierShort(_gpuTier);
     }
 
     string ControlsLabel()
@@ -1031,6 +1038,7 @@ internal sealed class LauncherForm : Form
         System.Threading.ThreadPool.QueueUserWorkItem(delegate
         {
             string gpu = Program.DetectGpu();
+            string tier = Program.ResolveTier(_root, gpu);
             try
             {
                 if (!IsDisposed && IsHandleCreated)
@@ -1039,17 +1047,20 @@ internal sealed class LauncherForm : Form
                     {
                         if (IsDisposed) return;
                         _gpuName = gpu;
+                        _gpuTier = tier;
                         Invalidate();
                     });
                 }
                 else
                 {
                     _gpuName = gpu;
+                    _gpuTier = tier;
                 }
             }
             catch
             {
                 _gpuName = gpu;
+                _gpuTier = tier;
             }
         });
     }
@@ -1079,7 +1090,7 @@ internal sealed class LauncherForm : Form
     {
         ViewState s = new ViewState();
         s.Theme = _theme;
-        s.Rows.Add(new ProfileRow("GPU / TIER", _gpuName, 0));
+        s.Rows.Add(new ProfileRow("GPU / TIER", GpuTierLabel(), 0));
         s.Rows.Add(new ProfileRow("CONSOLE / RT", "Series X default \u00b7 RT on", 0));
         s.Rows.Add(new ProfileRow("FRAME RATE", _frameRate + " fps", 0));
         s.Rows.Add(new ProfileRow("STREAM BUDGET", BudgetLabel(), 0));
@@ -1355,7 +1366,11 @@ internal sealed class LauncherForm : Form
             if (!PromptForGameDir()) return;
         }
         string error;
-        if (!Program.TryLaunch(_root, _gameDir.TrimEnd('\\'), out error))
+        string gpu = _gpuName;
+        if (gpu.Length == 0 || gpu == "Detecting GPU..." || gpu == "GPU not detected")
+            gpu = Program.CachedGpu();
+        string tier = Program.ResolveTier(_root, gpu);
+        if (!Program.TryLaunch(_root, _gameDir.TrimEnd('\\'), tier, out error))
         {
             ShowNotice("Could not start the game", error, true);
             return;
@@ -1532,6 +1547,33 @@ internal static class Program
             int arc770 = GpuScore("Intel(R) Arc(TM) A770 Graphics", "PCI\\VEN_8086&DEV_56A0", "Intel Corporation", 0, 4293918720);
             int arcIgpu = GpuScore("Intel(R) Arc(TM) Graphics", "PCI\\VEN_8086&DEV_7D55", "Intel Corporation", 1920, 0);
             if (arc770 <= arcIgpu) return 24;
+            if (TierForGpu("AMD Radeon RX 9060 XT") != StandardTier) return 25;
+            if (TierForGpu("AMD Radeon RX 9070 XT") != HighTier) return 26;
+            if (TierForGpu("NVIDIA GeForce RTX 5070 Ti") != HighTier) return 27;
+            if (TierForGpu("NVIDIA GeForce RTX 4060") != StandardTier) return 28;
+            if (TierForGpu("NVIDIA GeForce RTX 5070 Ti Laptop GPU") != StandardTier) return 29;
+            if (TierForGpu("AMD Radeon(TM) Graphics") != StandardTier) return 30;
+            Dictionary<string, string> hi = TierEnv(HighTier);
+            if (hi["LARP_RESOLUTION"] != "3840x2160" || hi["LARP_UPSCALER_SCALE"] != "0.5") return 31;
+            Dictionary<string, string> st = TierEnv(StandardTier);
+            if (st["LARP_RESOLUTION"] != "2560x1440" || st["LARP_UPSCALER_SCALE"] != "0.75") return 32;
+            File.WriteAllText(Path.Combine(dir, "options.ini"), "tier = standard\r\n");
+            string tierErr;
+            if (!ApplyTier(dir, StandardTier, out tierErr)) return 33;
+            string envText = File.ReadAllText(Path.Combine(dir, "user.env"));
+            if (!envText.Contains("LARP_RESOLUTION=2560x1440") || !envText.Contains("LARP_UPSCALER_SCALE=0.75")) return 34;
+            File.WriteAllText(Path.Combine(dir, "options.ini"), "tier = high\r\n");
+            if (!ApplyTier(dir, HighTier, out tierErr)) return 35;
+            envText = File.ReadAllText(Path.Combine(dir, "user.env"));
+            if (!envText.Contains("LARP_RESOLUTION=3840x2160") || !envText.Contains("LARP_UPSCALER_SCALE=0.5")) return 36;
+            if (TierForGpu("AMD Radeon RX 7900M") != StandardTier) return 37;
+            if (TierForGpu("NVIDIA GeForce RTX 4070 Ti SUPER") != HighTier) return 38;
+            File.WriteAllText(Path.Combine(dir, "options.ini"), "tier = custom\r\n");
+            if (ResolveTier(dir, "AMD Radeon RX 9070 XT") != CustomTier) return 39;
+            envText = File.ReadAllText(Path.Combine(dir, "user.env"));
+            if (!ApplyTier(dir, CustomTier, out tierErr)) return 40;
+            if (File.ReadAllText(Path.Combine(dir, "user.env")) != envText) return 41;
+            if (TierForGpu("Some Future GPU") != StandardTier) return 42;
             return 0;
         }
         catch { return 99; }
@@ -1681,7 +1723,7 @@ internal static class Program
         catch { return false; }
     }
 
-    internal static bool TryLaunch(string root, string gameDir, out string error)
+    internal static bool TryLaunch(string root, string gameDir, string tier, out string error)
     {
         error = "";
         try
@@ -1706,8 +1748,17 @@ internal static class Program
             }
             CreateShortcut(root);
 
-            // The native launcher applies the Nacho Cheese high-tier defaults
-            // and reads options.ini and user.env; no environment is overridden here.
+            // Auto-detected tier writes LARP_RESOLUTION / LARP_UPSCALER /
+            // LARP_UPSCALER_SCALE into user.env before launch: High (4K output,
+            // FSR Performance 0.5) for GPUs above the 9060 XT class, Standard
+            // (1440p output, 1080p source via FSR 0.75) otherwise. options.ini
+            // `tier = auto|high|standard|custom` overrides the detection;
+            // `custom` leaves user.env's resolution/upscaler keys untouched.
+            if (tier.Length == 0) tier = ResolveTier(root, CachedGpu());
+            if (!ApplyTier(root, tier, out error)) return false;
+
+            // The native launcher applies the Nacho Cheese defaults and reads
+            // options.ini and user.env; no environment is overridden here.
             ProcessStartInfo psi = new ProcessStartInfo();
             psi.FileName = larpExe;
             psi.Arguments = "launch";
@@ -1847,6 +1898,88 @@ internal static class Program
         return score;
     }
 
+    internal const string HighTier = "high";
+    internal const string StandardTier = "standard";
+    internal const string CustomTier = "custom";
+
+    // Graphics tiers for the auto-detected preset. High keeps the current
+    // 9060-build settings: 4K output, FSR Performance (0.5 -> 1920x1088
+    // internal), RT on, FG off. Standard drops the output to 1440p with a
+    // 1080p source (FSR scale 0.75 -> 1920x1080/1088 internal -> 2560x1440),
+    // so the render load stays 1080p-class instead of 1440p native.
+    // Only desktop cards clearly above the RX 9060 XT 16 GB class get High;
+    // laptops, integrated GPUs, unknown names and the 9060 XT itself get
+    // Standard. options.ini `tier = high|standard` overrides the detection.
+    internal static string TierForGpu(string name)
+    {
+        string n = (name ?? "").Trim().ToLowerInvariant();
+        if (n.Length == 0 || n.Contains("not detected")) return StandardTier;
+        if (n.Contains("laptop") || n.Contains("mobile") || n.Contains("notebook") || n.Contains("max-q"))
+            return StandardTier;
+        // Mobile RDNA parts with an M suffix (RX 7900M, 7800M, 7600M, ...).
+        if (System.Text.RegularExpressions.Regex.IsMatch(n, @"\b(rx\s*)?\d{4}m\b")) return StandardTier;
+        if (n.Contains("rtx"))
+        {
+            if (n.Contains("5090") || n.Contains("5080") || n.Contains("5070")) return HighTier;
+            if (n.Contains("4090") || n.Contains("4080") || n.Contains("4070 ti")) return HighTier;
+            return StandardTier;
+        }
+        if (n.Contains("radeon") || n.Contains("rx "))
+        {
+            if (n.Contains("9070") || n.Contains("7900")) return HighTier;
+            return StandardTier;
+        }
+        return StandardTier;
+    }
+
+    internal static string ResolveTier(string root, string gpu)
+    {
+        string chosen = ReadOption(root, "tier", "auto");
+        if (chosen == HighTier || chosen == StandardTier || chosen == CustomTier) return chosen;
+        return TierForGpu(gpu);
+    }
+
+    internal static string TierLabel(string tier)
+    {
+        if (tier == HighTier) return "High \u00b7 4K FSR Performance";
+        if (tier == CustomTier) return "Custom \u00b7 user.env untouched";
+        return "Standard \u00b7 1440p (1080p FSR)";
+    }
+
+    internal static string TierShort(string tier)
+    {
+        if (tier == HighTier) return "4K tier";
+        if (tier == CustomTier) return "custom tier";
+        return "1440p tier";
+    }
+
+    internal static Dictionary<string, string> TierEnv(string tier)
+    {
+        Dictionary<string, string> env = new Dictionary<string, string>();
+        env["LARP_RESOLUTION"] = tier == HighTier ? "3840x2160" : "2560x1440";
+        env["LARP_UPSCALER"] = "fsr";
+        env["LARP_UPSCALER_SCALE"] = tier == HighTier ? "0.5" : "0.75";
+        return env;
+    }
+
+    internal static bool ApplyTier(string root, string tier, out string error)
+    {
+        error = "";
+        // tier = custom leaves user.env's own resolution/upscaler keys alone.
+        if (tier != CustomTier && !WriteUserEnv(root, TierEnv(tier)))
+        {
+            error = "The launcher could not write user.env in this package folder.\n\nMove the package to a writable folder and try again.";
+            return false;
+        }
+        WriteOption(root, "applied_tier", tier);
+        return true;
+    }
+
+    internal static string CachedGpu()
+    {
+        return CACHED_GPU ?? "";
+    }
+
     internal static string DetectGpu()
     {
         if (!string.IsNullOrEmpty(CACHED_GPU)) return CACHED_GPU;
@@ -1918,7 +2051,8 @@ internal static class Program
     {
         ViewState s = new ViewState();
         s.Theme = theme;
-        s.Rows.Add(new ProfileRow("GPU / TIER", DetectGpu(), 0));
+        string previewGpu = DetectGpu();
+        s.Rows.Add(new ProfileRow("GPU / TIER", previewGpu + " \u00b7 " + TierShort(TierForGpu(previewGpu)), 0));
         s.Rows.Add(new ProfileRow("CONSOLE / RT", "Series X default \u00b7 RT on", 0));
         s.Rows.Add(new ProfileRow("FRAME RATE", "60 fps", 0));
         s.Rows.Add(new ProfileRow("STREAM BUDGET", "6236 MB", 0));
