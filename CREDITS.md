@@ -22,6 +22,9 @@ records them for licence compliance and provenance.
 - Native `larp launch` command (this fork, based on the package `bin\launch.ps1` contract).
 - Typed buffer view 4 KiB slack (ported from VODKA / upstream larp #5522).
 - DirectStorage exact-fill zlib stream fix (from upstream compatibility-layer fix `1d6e6327`).
+- VODKA v0.8.1 AMD plain-branch shader rewrite (`emit/bitcode/opt/amd_branches.rs`; from
+  iceboerg00/larp-amd, LeagueRaINi #1026, VGLALALA/vodka-rdna, silverspell03 #3969), switch
+  `LARP_AMD_PLAIN_BRANCH`.
 - Existing base-branch work: AMD pipeline fill lane / unasked blob-only skip (#3349 + #5242),
   RT counter gates, RayQuery flags, fence hook (opt-in), `LARP_HITCH_MS`, commit/physical memory
   throttle, and Fat LTO/codegen-units=1 profile.
