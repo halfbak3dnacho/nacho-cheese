@@ -23,6 +23,7 @@
         "look.color.navy": "Bleu marine",
         "look.color.petrol": "Bleu pétrole",
         "look.color.plum": "Prune",
+        "look.color.sol": "Sol (nuit calcinée)",
         "look.color.violet": "Violet",
         "look.color.wine": "Bordeaux",
         "look.console.about": "La console vue par le titre (type d’appareil et mémoire) : il choisit ses réglages selon elle. Pris au prochain démarrage ; --console en ligne de commande est prioritaire.",

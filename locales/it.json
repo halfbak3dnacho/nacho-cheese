@@ -20,6 +20,7 @@
         "look.color.navy": "Blu navy",
         "look.color.petrol": "Verde petrolio",
         "look.color.plum": "Prugna",
+        "look.color.sol": "Sol (notte bruciata)",
         "look.color.violet": "Viola",
         "look.color.wine": "Vinaccia",
         "look.console.about": "La console che il gioco vede (tipo di dispositivo e memoria): sceglie le sue impostazioni in base a questa. Viene letta al prossimo avvio; --console sulla riga di comando ha la precedenza.",

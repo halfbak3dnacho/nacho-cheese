@@ -22,6 +22,7 @@
         "look.color.navy": "海軍藍",
         "look.color.petrol": "石油藍",
         "look.color.plum": "梅紫",
+        "look.color.sol": "Sol（焦夜）",
         "look.color.violet": "紫羅蘭",
         "look.color.wine": "酒紅",
         "look.console.about": "遊戲看到的主機（裝置類型與記憶體）：遊戲據此選擇設定。下次啟動時生效；命令列的 --console 優先。",

@@ -23,6 +23,7 @@
         "look.color.navy": "海军蓝",
         "look.color.petrol": "石油蓝",
         "look.color.plum": "梅紫",
+        "look.color.sol": "Sol（焦夜）",
         "look.color.violet": "紫罗兰",
         "look.color.wine": "酒红",
         "look.console.about": "游戏看到的主机（设备类型和内存）：游戏据此选择设置。下次启动时生效；命令行的 --console 优先。",

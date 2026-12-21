@@ -1069,18 +1069,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "150" => Some("150"),
             _ => None,
         }),
-        ("panel_color", "LARP_PANEL_COLOR", |v| match v {
-            "plum" => Some("plum"),
-            "graphite" => Some("graphite"),
-            "navy" => Some("navy"),
-            "petrol" => Some("petrol"),
-            "forest" => Some("forest"),
-            "wine" => Some("wine"),
-            "violet" => Some("violet"),
-            "brown" => Some("brown"),
-            "midnight" => Some("midnight"),
-            _ => None,
-        }),
+        ("panel_color", "LARP_PANEL_COLOR", panel_color_env),
     ];
     for (key, var, to) in vars {
         if larp_hle::settings::env_chooses(std::env::var_os(var).as_deref()) {
@@ -1096,6 +1085,28 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let budget = |key: &str| value(key).and_then(|v| crate::parse_budget_mb(&v).ok());
     (stream.or_else(|| budget("stream_budget")), card.or_else(|| budget("card_budget")))
 }
+
+/// The F9 panels' ground colour `panel_color` takes to the next start: every one the panels draw
+/// (`larp_gpu::overlay::panels::COLOURS`), `black` and the default `sol` included: a colour that
+/// differs from the default is saved in the menu's file when picked, so `black` must be passed on
+/// as well as the others.
+fn panel_color_env(value: &str) -> Option<&'static str> {
+    match value {
+        "sol" => Some("sol"),
+        "black" => Some("black"),
+        "plum" => Some("plum"),
+        "graphite" => Some("graphite"),
+        "navy" => Some("navy"),
+        "petrol" => Some("petrol"),
+        "forest" => Some("forest"),
+        "wine" => Some("wine"),
+        "violet" => Some("violet"),
+        "brown" => Some("brown"),
+        "midnight" => Some("midnight"),
+        _ => None,
+    }
+}
+
 /// `LARP_TITLE_WATCHDOG=0`: the title's watchdog is told to quit. It ends
 /// the process when its heartbeat has not changed for 30 one-second ticks,
 /// by writing to address 0 (`+0x23cf683`, which reads as a crash); larp
@@ -1220,5 +1231,23 @@ mod quiet_title_watchdog_tests {
             worker: Some(worker),
         });
         assert!(finished.load(Ordering::Acquire));
+    }
+}
+
+#[cfg(test)]
+mod panel_colour_tests {
+    use super::panel_color_env;
+    use larp_gpu::overlay::panels::COLOURS;
+
+    #[test]
+    fn every_panel_colour_the_menu_offers_reaches_the_next_start() {
+        // Picking any colour other than the default saves it in the menu's file; the start
+        // exports it as LARP_PANEL_COLOR only if it is mapped here (black included).
+        for (key, _) in COLOURS {
+            assert_eq!(panel_color_env(key), Some(key), "panel colour {key:?} is not mapped for the next start");
+        }
+        assert_eq!(COLOURS[0].0, "sol", "the default colour is the first of COLOURS");
+        assert_eq!(panel_color_env("no such colour"), None);
+        assert_eq!(panel_color_env(""), None);
     }
 }
