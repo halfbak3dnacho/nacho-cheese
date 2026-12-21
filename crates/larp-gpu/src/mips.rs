@@ -343,6 +343,48 @@ struct Name {
 /// brought it.
 type Hashes = BTreeMap<(u32, u32), (u64, Kind, bool)>;
 
+/// Completed title mip levels per slice: layouts have at most 16 mip levels,
+/// so each slice is a `u16` mask of the levels whose pieces are detiled. A
+/// volume uses slice 0. (Ported from VODKA a39824e; the old
+/// `BTreeSet<(level, slice)>` did a tree insert and lookup per piece.)
+type PieceMasks = Vec<u16>;
+
+/// Sets the bits of each piece's level in its slice's mask; levels past 15
+/// have no bit and are skipped (the layout has none).
+fn mark_pieces(done: &mut PieceMasks, pieces: impl IntoIterator<Item = (u32, u32)>) {
+    for (level, slice) in pieces {
+        let Some(bit) = 1u16.checked_shl(level) else {
+            continue;
+        };
+        let slice = slice as usize;
+        if slice >= done.len() {
+            done.resize(slice + 1, 0);
+        }
+        done[slice] |= bit;
+    }
+}
+
+/// The bits of `levels` (`[start, end)`): the title can request a range
+/// extending past the layout, so an exclusive end of 16 must include the top
+/// bit without wrapping to 0.
+fn level_mask((start, end): (u32, u32)) -> u16 {
+    let from = |level| u16::MAX.checked_shl(level).unwrap_or(0);
+    from(start) & !from(end)
+}
+
+/// How many (level, slice) pieces of `levels` in the first `slices` slices
+/// are not set in `done`.
+fn missing_in_range(done: &[u16], levels: (u32, u32), slices: u32) -> usize {
+    let mask = level_mask(levels);
+    let expected = levels.1.saturating_sub(levels.0) as usize * slices as usize;
+    let present: usize = done
+        .iter()
+        .take(slices as usize)
+        .map(|bits| (bits & mask).count_ones() as usize)
+        .sum();
+    expected - present
+}
+
 /// A change of a handle's level set ([`hand_out`], [`set_levels`]).
 struct Change {
     /// Its number in the handle's changes.
@@ -359,8 +401,10 @@ struct Change {
     /// Its buffers not yet landed and detiled.
     open: u32,
     issued: bool,
-    /// The new levels' pieces detiled from its buffers, (level, slice).
-    done: BTreeSet<(u32, u32)>,
+    /// The new levels' pieces detiled from its buffers, as a mask of
+    /// completed title levels per slice (layouts have at most 16 levels, so
+    /// each slice is a `u16`).
+    done: PieceMasks,
     /// The name of its texture, if the handle's content has one.
     name: Option<Name>,
     /// Its texture was found in the store ([`Store::find`]): the change is
@@ -597,7 +641,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         hosted,
         open: 0,
         issued: false,
-        done: BTreeSet::new(),
+        done: PieceMasks::new(),
         name,
         found,
         found_hashes,
@@ -1107,6 +1151,12 @@ pub fn landed(into: Destination, ok: bool) {
     // to its memory with it, which the memory outlives while a request still
     // holds it.
     drop(b);
+    let layout = shape.layout();
+    let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d {
+        1
+    } else {
+        layout.slices
+    };
     with_mips(|m| {
         let Ok(r) = record_in(&mut m.slots, handle) else { return };
         // Queued under the handles' lock, before a completion it allows.
@@ -1120,7 +1170,8 @@ pub fn landed(into: Destination, ok: bool) {
             r.cpu_image = cpu_image_of(r, &shape);
         }
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
-        c.done.extend(d.done);
+        // Only a slice belonging to this layout can grow the masks.
+        mark_pieces(&mut c.done, d.done.into_iter().filter(|&(_, slice)| slice < slices));
         c.hashes.extend(d.hashes.into_iter().map(|(piece, hash)| (piece, (hash, origin.0, origin.1))));
         c.open -= 1;
         advance(&mut m.store, handle, r);
@@ -1506,10 +1557,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     }
     let layout = shape.layout();
     let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
-    let missing = (c.new.0..c.new.1.min(layout.desc.mips))
-        .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
-        .filter(|p| !c.done.contains(p))
-        .count();
+    let missing = missing_in_range(&c.done, (c.new.0, c.new.1.min(layout.desc.mips)), slices);
     if missing > 0 {
         premise(PLACE, || {
             format!(
@@ -2865,5 +2913,54 @@ pub(crate) fn line(frames: f64) {
         let all: Vec<String> =
             wrong.iter().zip(PREMISE_NAMES).filter(|(n, _)| **n > 0).map(|(n, name)| format!("{name} {n}")).collect();
         tracing::warn!("mip handles: premises found wrong since the start (each said once): {}", all.join("; "));
+    }
+}
+
+#[cfg(test)]
+mod completion_mask_tests {
+    use super::{PieceMasks, level_mask, mark_pieces, missing_in_range};
+    use std::collections::BTreeSet;
+
+    /// The per-slice masks count duplicate and out-of-order completions once,
+    /// match a reference set across slice counts and level ranges, and keep
+    /// level 15 distinct from a wrapped exclusive end of 16.
+    #[test]
+    fn completion_masks_count_each_requested_piece_once() {
+        let mut done = PieceMasks::new();
+        let mut reference = BTreeSet::new();
+        // Cross the inline limit with a gap, then fill holes out of order.
+        for batch in [
+            &[(15, 3), (15, 3), (0, 0), (1, 2)][..],
+            &[(0, 5), (15, 5), (1, 5), (7, 0)],
+            &[(0, 4), (15, 1), (15, 2), (15, 0), (15, 4)],
+        ] {
+            mark_pieces(&mut done, batch.iter().copied());
+            reference.extend(batch.iter().copied());
+            for slices in [1, 4, 5, 6, 7] {
+                for levels in [(0, 16), (15, 16), (1, 7), (0, 1), (7, 7), (16, 20), (5, 3)] {
+                    let missing = (levels.0..levels.1)
+                        .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
+                        .filter(|piece| !reference.contains(piece))
+                        .count();
+                    assert_eq!(missing_in_range(&done, levels, slices), missing);
+                }
+            }
+        }
+        assert_eq!(missing_in_range(&done, (15, 16), 6), 0);
+        assert_eq!(level_mask((15, u32::MAX)), 1 << 15);
+        assert_eq!(level_mask((16, u32::MAX)), 0);
+    }
+
+    /// Slices beyond the layout's count never satisfy the missing count for
+    /// that layout (pieces for a slice not in it are filtered before
+    /// `mark_pieces`), and levels past 15 are ignored.
+    #[test]
+    fn out_of_layout_slices_and_levels_do_not_count() {
+        let mut done = PieceMasks::new();
+        mark_pieces(&mut done, [(0, 0), (1, 0), (16, 0), (0, 9)]);
+        assert_eq!(done.len(), 10);
+        assert_eq!(missing_in_range(&done, (0, 2), 1), 0);
+        assert_eq!(missing_in_range(&done, (0, 2), 2), 2);
+        assert_eq!(missing_in_range(&done, (0, 3), 1), 1);
     }
 }
