@@ -40,6 +40,8 @@
 //! Which passes run is `emit::shader_opt()` (`LARP_SHADER_OPT`), part of
 //! the translation and so of the shader cache's key.
 
+mod amd_branches;
+
 use std::hash::{Hash, Hasher};
 
 use super::{
@@ -462,6 +464,13 @@ pub(super) fn effect(f: &Func) -> Effect {
 impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
     pub(crate) fn optimise(&mut self, passes: u32) {
+        self.optimise_with(passes, crate::emit::amd_plain_branch());
+    }
+
+    /// [`Self::optimise`], with the AMD plain-branch rewrite given (the
+    /// switch and host tell it; a test gives it).
+    fn optimise_with(&mut self, passes: u32, plain_branches: bool) {
+        let plain_branches = plain_branches && passes & FOLD != 0;
         let effects = (passes & (FOLD | REUSE | FACTS | LOADS | FIXED | DEAD) != 0)
             .then(|| self.effects());
         let mut dead_clean = false;
@@ -479,6 +488,18 @@ impl Module {
                     changed |= pruned;
                     if changed {
                         dead_clean = false;
+                    }
+                    if plain_branches {
+                        // `br i1 (xor i1 c, true)` becomes `br i1 c` with its
+                        // targets swapped: AMD's compiler can miscompile the
+                        // negated form. Before the dead-code pass so the xor
+                        // is dropped, and before `simplify_cfg` so a branch
+                        // on a known condition folds.
+                        let swapped = self.branch_on_plain_conditions();
+                        if swapped {
+                            changed = true;
+                            dead_clean = false;
+                        }
                     }
                     if passes & DEAD != 0 && !dead_clean {
                         // Drop dead ALU and unread phis first so dead diamonds
@@ -609,6 +630,22 @@ impl Module {
             order,
             children,
             preds,
+        }
+    }
+
+    /// Whether `v` is a plain negation: `xor i1 x, true` (or `true, x`),
+    /// giving the value negated.
+    fn bool_not(&self, v: V) -> Option<V> {
+        let V::Inst(xi) = v else { return None };
+        let Op::Bin(Bin::Xor, x, y) = self.insts[xi as usize].op else {
+            return None;
+        };
+        if self.int_k(y) == Some((1, 1)) {
+            Some(x)
+        } else if self.int_k(x) == Some((1, 1)) {
+            Some(y)
+        } else {
+            None
         }
     }
 
