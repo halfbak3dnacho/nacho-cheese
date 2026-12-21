@@ -31,6 +31,12 @@ This fork includes:
 - Nacho Sol theme for the F10 settings menu and F9 performance overlay (charred night, warm
   cream, queso gold, salsa red and jalapeño green), plus the `launcher/` source for the
   Sol-themed `Play Nacho Cheese.exe` launcher and chip icon (`MakeIcon.cs`).
+- Launcher graphics tiers: on Play, `Play Nacho Cheese.exe` auto-detects the GPU and applies
+  **High** (4K output, FSR Performance 0.5 → 1920×1088 internal; RX 9070/7900 family and
+  RTX 4070 Ti/4080/4090, RTX 5070/5080/5090) or **Standard** (1440p output, 1080p source via FSR
+  0.75; RX 9060 XT and everything else, including laptop/integrated GPUs). `tier = auto|high|
+  standard|custom` in `options.ini` overrides the detection and `custom` leaves your own
+  `user.env` resolution/upscaler keys untouched; see `launcher/README.md`.
 
 Not yet included: the adjacent texture transition-runs change is kept on its own branch pending
 its 9060 ON/OFF A/B and debug-layer validation.
