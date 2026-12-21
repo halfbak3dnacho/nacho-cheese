@@ -1,10 +1,13 @@
-//! The small performance panel, painted: the frame thread only records frame times ([`frame`]); a
-//! thread of its own paints the panel twice a second (GDI, Windows' own fonts) into a picture the
-//! overlay blends over the output. The drawing is the author's own, ported from his panels for
-//! VIctory and Darner (`painted/*`).
+//! The performance panels, painted: the frame thread only records frame times ([`frame`] for the
+//! small strip; the full card's sampler is in `perf.rs`); a thread of its own paints each panel
+//! (GDI, Windows' own fonts) into a picture the overlay blends over the output — the small strip
+//! twice a second from its own record, the full card from the snapshots the sampler sends
+//! ([`full_painter`]). The drawing is the author's own, ported from his panels for VIctory and
+//! Darner (`painted/*`).
 
 mod canvas;
-mod paint;
+pub(super) mod full;
+pub(super) mod paint;
 mod small;
 
 use std::collections::VecDeque;
@@ -82,17 +85,18 @@ pub(super) fn frame(presents: u64) {
     let _ = r.to_paint.send(snapshot);
 }
 
-/// F9 or the menu changed the panel's size to `size`: the record goes with the panel.
+/// F9 or the menu changed the panel's size to `size`: the record goes with the panel
+/// and the corner is cleared, for this size's painter to put its picture there.
 pub(super) fn sized(size: super::perf::Size) {
     // Under the record's lock, with the painting thread's showing the picture: what it paints for
-    // the size left is not shown after this.
+    // the size left is not shown after this. The corner is cleared on every change: a small strip
+    // or a full card left from the size before would otherwise linger until the other painter
+    // shows its first picture.
     let mut held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
     if size != super::perf::Size::Small {
         *held = None;
     }
-    if size == super::perf::Size::Off {
-        super::hide_corner();
-    }
+    super::hide_corner();
 }
 
 impl Recorder {
@@ -109,7 +113,7 @@ impl Recorder {
         Snapshot {
             fps: title,
             frame_ms: if title > 0.0 { 1000.0 / title } else { 0.0 },
-            low1_fps: lows.map_or(0.0, |[ms, _, _]| 1000.0 / f64::from(ms)),
+            low1_fps: lows.map_or(0.0, |[ms, _, _]| if ms > 0.0 { 1000.0 / f64::from(ms) } else { 0.0 }),
             generation: (times, amd),
             // (Through Streamline our presents are the title's: the generated ones are its own.)
             screen_fps: if times > 1 && streamline {
@@ -120,8 +124,10 @@ impl Recorder {
                 title
             },
             counted: lows.is_some(),
-
             height,
+            frames: self.minute.iter().rev().take(120).rev().map(|f| f.1).collect(),
+            lows,
+            ..Snapshot::default()
         }
     }
 }
@@ -163,6 +169,32 @@ fn paint_loop(from: Receiver<Snapshot>) {
         if held.is_some() && super::perf::size() == super::perf::Size::Small {
             super::show_painted_in_corner(shows(strip));
         }
+    }
+}
+
+/// Starts the full panel's painting thread; it ends when the sampler (the sender) goes.
+pub(super) fn full_painter() -> Sender<Snapshot> {
+    let (to, from) = std::sync::mpsc::channel::<Snapshot>();
+    let _ = std::thread::Builder::new()
+        .name("larp-perf-full".into())
+        .spawn(move || full_loop(from));
+    to
+}
+
+fn full_loop(from: Receiver<Snapshot>) {
+    while let Ok(mut s) = from.recv() {
+        // Only the newest.
+        while let Ok(newer) = from.try_recv() {
+            s = newer;
+        }
+        // The layout is scaled to the output's height, as the small panel's is.
+        s.height = output().1;
+        let mut canvas = full::paint(&s);
+        shade(&mut canvas.px, canvas.w, |_| 0.9 * super::panels::opacity());
+        let strip: Strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
+        // Under the sampler's lock, which a change of size takes: a picture made as the panel
+        // changes size is not shown after.
+        super::perf::show_full(shows(strip));
     }
 }
 
@@ -271,6 +303,7 @@ mod tests {
                 screen_fps: 120.0,
                 counted: true,
                 height: h,
+                ..Snapshot::default()
             };
             let mut canvas = small::paint(&s, h);
             shade(&mut canvas.px, canvas.w, |_| {

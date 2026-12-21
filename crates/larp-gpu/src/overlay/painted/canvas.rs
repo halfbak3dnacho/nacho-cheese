@@ -71,6 +71,32 @@ impl Canvas {
         p[3] = (255.0 * a + f32::from(p[3]) * keep).round() as u8;
     }
 
+    /// A filled rectangle of `color` at `alpha` (pixels), over what is there.
+    pub fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, color: [u8; 3], alpha: f32) {
+        let (x0, y0) = (x.round() as i32, y.round() as i32);
+        let (x1, y1) = ((x + w).round() as i32, (y + h).round() as i32);
+        for yy in y0..y1 {
+            for xx in x0..x1 {
+                self.put(xx, yy, color, alpha);
+            }
+        }
+    }
+
+    /// The width a text of `size` pixels and `weight` takes (the same rule as [`Self::text`]).
+    pub fn width(&mut self, size: f32, weight: i32, text: &str) -> f32 {
+        let size = if weight >= 600 && size <= 18.0 * self.k {
+            size * FIGURES
+        } else {
+            size
+        };
+        GDI.with(|g| {
+            let mut g = g.borrow_mut();
+            let g = g.get_or_insert_with(Gdi::new);
+            g.choose(if weight >= 600 { Face::Names } else { self.face });
+            g.cached(size, weight, text).map_or(0.0, |found| found.0 as f32)
+        })
+    }
+
     /// `text` in Segoe UI of `size` pixels and `weight` (400 normal, 600 semibold, 700 bold),
     /// its cell's top at `y`; returns its width.
     #[allow(clippy::too_many_arguments)]
