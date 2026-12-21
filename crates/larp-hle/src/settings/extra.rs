@@ -307,6 +307,11 @@ fn default_of(o: &Start) -> usize {
     if o.key == "panel_scale" { o.values.iter().position(|(v, _)| *v == "100").unwrap_or(0) } else { 0 }
 }
 
+/// The index of a start option's default value ([`default_of`]).
+pub(super) fn default_index(i: usize) -> usize {
+    default_of(&STARTS[i])
+}
+
 /// Whether what goes first (the environment, the command line) fixes the option.
 pub(super) fn fixed(i: usize) -> bool {
     match STARTS[i].first {
