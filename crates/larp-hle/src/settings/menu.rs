@@ -539,6 +539,11 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         }
         return block;
     }
+    // The new look takes the mouse too: hover, clicks and slider drags (the
+    // classic panel is keyboard and pad only).
+    if !classic(s) && super::look::pointer(s) {
+        show(s);
+    }
     let mut act = pressed;
     match s.menu.repeat {
         _ if pressed & DIRECTIONS != 0 => {
@@ -565,6 +570,9 @@ pub(super) fn close(s: &mut State) {
     s.menu.open = false;
     s.menu.review = None;
     s.menu.look.choosing = None;
+    s.menu.look.drag = None;
+    s.menu.look.hover = None;
+    s.menu.look.button_down = false;
     super::set_menu_open(false);
     s.menu.edit = None;
     s.menu.rebind = None;

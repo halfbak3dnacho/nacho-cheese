@@ -726,6 +726,20 @@ fn squeeze_of(width: u32, height: u32) -> (u32, u32) {
     }
 }
 
+/// How a painted panel shown in the middle of `output` is drawn there:
+/// `(fx, fy, at_x, at_y)` — the squeeze the window's stretch calls for, and
+/// the picture's top-left corner in the output's pixels. The settings menu
+/// maps the mouse pointer with it (`larp_hle::settings::look`).
+pub fn painted_placement(output: (u32, u32)) -> (f32, f32, f32, f32) {
+    let (w, h) = output;
+    let sq = squeeze_of(w, h);
+    let (fx, fy) = (sq.0 as f32 / 4096.0, sq.1 as f32 / 4096.0);
+    // The same sizes `squeeze` makes and `blended` centres them by, whole pixels.
+    let pw = ((w as f32 * fx).round() as u32).clamp(1, w.max(1));
+    let ph = ((h as f32 * fy).round() as u32).clamp(1, h.max(1));
+    (fx, fy, (w.saturating_sub(pw) / 2) as f32, (h.saturating_sub(ph) / 2) as f32)
+}
+
 pub(crate) use copy::record;
 
 /// A painted picture blended over the back buffer by each pixel's alpha:
