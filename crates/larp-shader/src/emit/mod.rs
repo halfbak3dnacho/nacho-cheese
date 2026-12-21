@@ -223,6 +223,28 @@ pub fn loop_exit() -> bool {
     *ON.get_or_init(|| windows_switch("LARP_LOOP_EXIT"))
 }
 
+/// `LARP_AMD_PLAIN_BRANCH`: a conditional branch on a plain negation
+/// (`br i1 (xor i1 c, true)`) is rewritten to its inner condition with the
+/// destinations swapped (`bitcode::opt::Module::branch_on_plain_conditions`),
+/// as AMD's RDNA compiler (`amdxc64.dll`) can miscompile the negated form
+/// (black terrain, stretched ground on RDNA cards). On by default for an AMD
+/// host ([`lower::host_is_amd`]), off for others; `0` / `1` say otherwise.
+/// Part of the translation: the shader cache keys on it (`crate::SWITCHES`,
+/// and its value as this host takes it). The variable is read once; the host
+/// is asked at each call (`set_host_amd`, when the host device is made), as
+/// [`coherent_views_enabled`] does.
+pub fn amd_plain_branch() -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        match std::env::var("LARP_AMD_PLAIN_BRANCH").ok().as_deref().map(str::trim) {
+            Some("0") | Some("off") | Some("false") | Some("no") => Some(false),
+            Some("1") | Some("on") | Some("true") | Some("yes") => Some(true),
+            _ => None,
+        }
+    });
+    asked.unwrap_or_else(lower::host_is_amd)
+}
+
 /// `LARP_JOIN_EDGES`: empty edge blocks are left out of the module
 /// ([`bitcode::Module::skip_empty_edges`]), so that a loop whose exits all lead to one join
 /// has one exit block, as DXC's code has, not one empty block per exit, which the AMD
