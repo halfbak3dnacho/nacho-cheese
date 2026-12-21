@@ -285,6 +285,10 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 
 struct File {
     file: std::fs::File,
+    /// The file's length at open (`None`: couldn't be read), kept off the
+    /// workers' hot path for range checks (ported from VODKA 7971c01's
+    /// prerequisite; `check_file_range` falls back to metadata).
+    length: Option<u64>,
     /// Handles the workers read through, reopened from `file` and given
     /// back after each read. A synchronous handle runs one read at a time,
     /// so workers sharing `file` would wait for each other's reads.
@@ -302,7 +306,8 @@ impl File {
     /// `seeks`: whether the drive under `file` pays for seeks (`None`: the
     /// host can't tell). Reads go side by side only where it's known not to.
     fn new(file: std::fs::File, seeks: Option<bool>, id: Option<store::FileId>) -> Self {
-        File { file, readers: Mutex::new(Vec::new()), no_readers: AtomicBool::new(seeks != Some(false)), id }
+        let length = file.metadata().ok().map(|m| m.len());
+        File { file, length, readers: Mutex::new(Vec::new()), no_readers: AtomicBool::new(seeks != Some(false)), id }
     }
 
     /// A handle of its own for one read: a returned one, else `file`
@@ -1278,6 +1283,24 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         if !matches!(into, Some(Destination::Title | Destination::Buffer(_))) {
             return Err(fail(E_INVALIDARG, "copying"));
         }
+        // A mip hold pins private, unguarded memory until landed(). A failed
+        // read may write a prefix, but landed(false) discards the entire
+        // buffer. Keep range validation and the exact-read retries, and read
+        // straight into the hold instead of staging through a temporary vec
+        // (VODKA 7971c01).
+        if options & MEMORY_SOURCE == 0 && matches!(into, Some(Destination::Buffer(_))) {
+            check_file_range(request)?;
+            return stats::timed(Phase::Write, || {
+                into_destination(request, into, size, |out| {
+                    if !out.is_empty() {
+                        read_into(request, out)?;
+                    }
+                    Ok(size)
+                })
+            })
+            .map(|()| Served::Plain)
+            .map_err(|hr| fail(hr, "copying"));
+        }
         // A file read into a title address is the kernel's write, and the
         // kernel does not fault into the GPU side's guard: a block guarded
         // again between `kernel_write_begins` and the read (the guard over all
@@ -1473,6 +1496,41 @@ fn load_bcpack_tables() -> Result<Tables, String> {
     Tables::builtin().map_err(|e| format!("the built-in BCPack tables: {e}"))
 }
 
+/// Reject past-EOF and overflowing ranges before writing mip memory or
+/// allocating scratch (a title request can be as large as u32::MAX).
+fn check_file_range(request: &Request) -> Result<(), HRESULT> {
+    if request.source_size == 0 {
+        return Ok(());
+    }
+    // SAFETY: a file object we created; the title keeps it open.
+    let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
+    let file_len = match state.length {
+        Some(len) => len,
+        None => state
+            .file
+            .metadata()
+            .map_err(|error| fail(request, from_win32(&error), "querying file length"))?
+            .len(),
+    };
+    if request
+        .offset
+        .checked_add(u64::from(request.source_size))
+        .is_none_or(|end| end > file_len)
+    {
+        return Err(fail(request, END_OF_FILE, "source range past EOF"));
+    }
+    Ok(())
+}
+
+/// Every byte of a mip hold's destination counts when it is detiled: bytes a
+/// request does not bring are zeros (ported from VODKA's `zero_rest`, which
+/// `7971c01` relies on for the direct-read path).
+fn zero_rest(out: &mut [u8], written: usize) {
+    if let Some(rest) = out.get_mut(written..) {
+        rest.fill(0);
+    }
+}
+
 /// A compressed request's source: borrowed from memory, or read from the
 /// file.
 fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
@@ -1543,8 +1601,12 @@ fn into_destination(
             // SAFETY: the buffer holds the request's `destination_size`
             // bytes, at least `len`, and the request's hold keeps them until
             // it has run.
-            let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
-            return fill(out).map(drop);
+            let whole = request.destination_size as usize;
+            let out =
+                unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), whole) };
+            let written = fill(&mut out[..len])?;
+            zero_rest(out, written);
+            return Ok(());
         }
         // (None: a page destination, which `execute` fails before.)
         Some(Destination::Refused) | None => return Err(E_INVALIDARG),
@@ -1648,6 +1710,7 @@ mod queue_tests {
         std::fs::write(&path, &bytes).unwrap();
         let state = File {
             file: std::fs::File::open(&path).unwrap(),
+            length: Some(64),
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
             id: None,
@@ -1728,6 +1791,7 @@ mod queue_tests {
         std::fs::write(&path, &bytes).unwrap();
         let state = File {
             file: std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap(),
+            length: Some(64),
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
             id: None,
@@ -2452,5 +2516,57 @@ mod queue_tests {
 
         assert_eq!(release::<File>(file), 0);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A plain file read into a mip hold (Buffer destination) reads straight
+    /// into the hold, validates the range first, clears the bytes past a
+    /// short read, and leaves the hold untouched on a failed read (its
+    /// landing discards it) — VODKA 7971c01.
+    #[test]
+    fn plain_file_reads_use_the_mip_hold_directly_and_clear_the_tail() {
+        use larp_gpu::mips;
+
+        let path = std::env::temp_dir().join(format!("larp-dstorage-mip-{}.bin", std::process::id()));
+        std::fs::write(&path, b"hello").unwrap();
+        let mut state = File::new(std::fs::File::open(&path).unwrap(), None, None);
+        // Simulate a short read after a successful range check.
+        state.length = Some(8);
+        let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
+        for (offset, size, expected) in [
+            (2, 3, Ok(())),
+            (0, 8, Err(END_OF_FILE)),
+            (u64::MAX, 3, Err(END_OF_FILE)),
+            (u64::MAX, 0, Ok(())),
+        ] {
+            // A detached read has a real pooled buffer and hold but drops
+            // the bytes at landing without creating a GPU texture.
+            let at = mips::read_into(mips::HANDLE, 0, 8);
+            let into = mips::destination(at as usize, 8);
+            assert!(matches!(into, Destination::Buffer(_)));
+            // SAFETY: our hold covers all eight bytes, with no other writer.
+            unsafe { at.write_bytes(0xa5, 8) };
+            let request = Request {
+                destination: at.cast(),
+                destination_size: 8,
+                source: file.cast_const(),
+                offset,
+                source_size: size,
+                ..test_req(size, 0)
+            };
+            let result = execute(&request, Some(&into));
+            assert_eq!(result.map(drop), expected);
+            // SAFETY: execution is complete and the hold remains live.
+            let out = unsafe { std::slice::from_raw_parts(at, 8) };
+            match size {
+                0 => assert_eq!(out, &[0; 8]),
+                3 if offset == 2 => assert_eq!(out, b"llo\0\0\0\0\0"),
+                3 => assert_eq!(out, &[0xa5; 8]),
+                8 => assert_eq!(out, b"hello\xa5\xa5\xa5"),
+                _ => unreachable!(),
+            }
+            mips::landed(into, expected.is_ok());
+        }
+        release::<File>(file.cast());
+        std::fs::remove_file(path).unwrap();
     }
 }
