@@ -23,6 +23,7 @@
         "look.color.navy": "Marineblau",
         "look.color.petrol": "Petrol",
         "look.color.plum": "Pflaume",
+        "look.color.sol": "Sol (verkohlte Nacht)",
         "look.color.violet": "Violett",
         "look.color.wine": "Weinrot",
         "look.console.about": "Die Konsole, die der Titel sieht (Gerätetyp und Speicher): er wählt danach seine Einstellungen. Gilt ab dem nächsten Start; --console in der Befehlszeile hat Vorrang.",

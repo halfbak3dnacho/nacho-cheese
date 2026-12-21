@@ -20,6 +20,7 @@
         "look.color.navy": "Lacivert",
         "look.color.petrol": "Petrol mavisi",
         "look.color.plum": "Erik moru",
+        "look.color.sol": "Sol (kömür gecesi)",
         "look.color.violet": "Menekşe",
         "look.color.wine": "Bordo",
         "look.console.about": "Başlığın gördüğü konsol (cihaz türü ve bellek): ayarlarını buna göre seçer. Bir sonraki başlatmada uygulanır; komut satırındaki --console önceliklidir.",

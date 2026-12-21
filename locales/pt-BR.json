@@ -19,6 +19,7 @@
         "look.color.navy": "Azul-marinho",
         "look.color.petrol": "Azul petróleo",
         "look.color.plum": "Ameixa",
+        "look.color.sol": "Sol (noite queimada)",
         "look.color.violet": "Violeta",
         "look.color.wine": "Vinho",
         "look.console.about": "O console que o jogo enxerga (tipo de dispositivo e memória): ele escolhe as configurações por ele. Aplicado na próxima inicialização; --console na linha de comando tem prioridade.",

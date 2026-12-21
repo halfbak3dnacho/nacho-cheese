@@ -25,9 +25,11 @@ static OPACITY: AtomicU8 = AtomicU8::new(u8::MAX);
 /// The background's colour, an index into [`COLOURS`] (`u8::MAX` unread).
 static COLOUR: AtomicU8 = AtomicU8::new(u8::MAX);
 
-/// The background's colours by their keys in the menu's file, black first (the default); each at
-/// its corners (top left, top right, bottom left, bottom right): a little lighter at the top right.
-pub const COLOURS: [(&str, [[f32; 3]; 4]); 10] = [
+/// The background's colours by their keys in the menu's file, the Sol charred night first (the
+/// default, the F10 menu's own ground); each at its corners (top left, top right, bottom left,
+/// bottom right), a little lighter at the top right.
+pub const COLOURS: [(&str, [[f32; 3]; 4]); 11] = [
+    ("sol", [[32.0, 24.0, 19.0], [53.0, 38.0, 23.0], [19.0, 14.0, 11.0], [28.0, 20.0, 16.0]]),
     ("black", [[0.0, 0.0, 0.0], [22.0, 22.0, 26.0], [0.0, 0.0, 0.0], [8.0, 8.0, 10.0]]),
     ("plum", [[90.0, 46.0, 99.0], [146.0, 77.0, 138.0], [69.0, 36.0, 86.0], [91.0, 37.0, 101.0]]),
     ("graphite", [[38.0, 40.0, 44.0], [62.0, 65.0, 70.0], [30.0, 32.0, 35.0], [44.0, 46.0, 50.0]]),
@@ -154,4 +156,22 @@ pub(crate) fn place((w, h): (u32, u32), (width, height): (u32, u32), margin: u32
     let x = if right { room_x.saturating_sub(margin) } else { margin.min(room_x) };
     let y = if bottom { room_y.saturating_sub(margin) } else { margin.min(room_y) };
     (x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::COLOURS;
+
+    #[test]
+    fn the_default_ground_is_the_sol_charred_night_and_black_stays_a_choice() {
+        // The first entry is the default (an unset or unknown `panel_color`): the same corners as
+        // the F10 menu's Sol background (`look.rs`).
+        assert_eq!(COLOURS[0].0, "sol");
+        assert_eq!(COLOURS[0].1, [[32.0, 24.0, 19.0], [53.0, 38.0, 23.0], [19.0, 14.0, 11.0], [28.0, 20.0, 16.0]]);
+        assert!(COLOURS.iter().any(|c| c.0 == "black" && c.1[0] == [0.0, 0.0, 0.0]));
+        let mut names: Vec<&str> = COLOURS.iter().map(|c| c.0).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), COLOURS.len(), "colour keys are distinct");
+    }
 }
