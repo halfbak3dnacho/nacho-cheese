@@ -3720,6 +3720,38 @@ impl State {
                     unsafe { self.sent.set(list, compute, param, Arg::Cbv, gpu) };
                 }
             }
+            // Promoted static table CBVs (`LARP_PROMOTE_CBVS`): native root CBVs (`b128+` in
+            // `ROOT_CBV_SPACE`) bound from the constant view the title's table holds at the entry
+            // the shader reads. The shader binds every promoted CBV at every draw, so a missing
+            // table, entry or host copy reads as the zero page (as an unset root view does).
+            for &(table_slot, entry, param) in &stage.promoted_cbvs {
+                let view = match self.roots_ref(compute).get(usize::from(table_slot)) {
+                    Some(&Root::Table(table)) => crate::descriptor::view(table + u64::from(entry) * 32),
+                    _ => None,
+                };
+                let gpu = match view {
+                    Some(crate::descriptor::View::Constant(address, size)) => {
+                        let size = u64::from(size);
+                        let block = self
+                            .upload_view(list, address)
+                            .map(|(_, _, gpu, _)| gpu)
+                            .filter(|gpu| gpu % 256 == 0);
+                        block.or_else(|| root_view(list, &mut self.memo, address, size))
+                    }
+                    _ => {
+                        once!(
+                            param,
+                            "promoted CBV: the shader reads a table constant view the title did not set; zeros bound"
+                        );
+                        None
+                    }
+                };
+                let Some(gpu) = gpu.or_else(crate::shadow::zeros) else {
+                    continue;
+                };
+                // SAFETY: an open list; the address is in live memory (or the zero page).
+                unsafe { self.sent.set(list, compute, param, Arg::Cbv, gpu) };
+            }
             for &(slot, param) in &stage.root_uavs {
                 if crate::rt::is_positions_slot(slot) {
                     // Ours: the positions' pool, or the instance array of the top level bound

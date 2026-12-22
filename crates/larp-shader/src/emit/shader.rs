@@ -19,6 +19,12 @@ pub const SAMPLER_SPACE: u32 = 0;
 /// Where root CBVs and SRVs are bound: `b<root parameter index>` and
 /// `t<root parameter index>` in this space.
 pub const ROOT_CBV_SPACE: u32 = 1;
+/// First shader register (`b<PROMOTED_CBV_BASE>` in [`ROOT_CBV_SPACE`]) a
+/// shader uses for a promoted static table CBV: a native root CBV the host
+/// binds from the view the descriptor table holds at that entry
+/// (`LARP_PROMOTE_CBVS`; [`super::HostShader::promoted_cbvs`]). Ported from
+/// VODKA v0.8.1's promotion of table constant buffers.
+pub const PROMOTED_CBV_BASE: u8 = 128;
 
 /// The root SRV `t<SLOT_STRIDES>` in [`ROOT_CBV_SPACE`] of a shader that
 /// reads buffers through descriptors it picks from the view heap at an
