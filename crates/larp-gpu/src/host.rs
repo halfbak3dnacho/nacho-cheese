@@ -10439,6 +10439,11 @@ impl Host {
     /// Runs closed lists and waits for them, and with [`late`] for
     /// everything sent to the card before them, which is settled first.
     pub(crate) fn execute(&self, runs: &[&HostList]) {
+        // This path always runs on the graphics queue (non-late): under
+        // `LARP_ASYNC_COMPUTE=1` a compute list must never reach it.
+        if crate::queues::async_compute() && runs.iter().any(|run| run.compute) {
+            fail(format_args!("a compute command list cannot run on the graphics queue while LARP_ASYNC_COMPUTE=1"));
+        }
         let _ = self.submit(runs, false, false, crate::queues::GRAPHICS, [0; 2]);
     }
 
