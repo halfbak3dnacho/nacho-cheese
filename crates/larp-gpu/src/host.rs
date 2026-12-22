@@ -11137,6 +11137,13 @@ impl Host {
         queue: usize,
         after: [u64; 2],
     ) -> Option<(std::sync::MutexGuard<'a, [u64; 2]>, Sent)> {
+        // Under `LARP_ASYNC_COMPUTE=1` compute work's lists are compute lists
+        // and only the compute queue takes them: a compute submission must never
+        // be routed to the graphics queue (non-late submits, or any caller
+        // passing `COMPUTE` with `late` off).
+        if !late && queue == crate::queues::COMPUTE && crate::queues::async_compute() {
+            fail(format_args!("a compute submission cannot run on the graphics queue while LARP_ASYNC_COMPUTE=1"));
+        }
         let queue = if late { queue } else { crate::queues::GRAPHICS };
         // Diagnostics, with the fed heap's check: the lists' host queue,
         // for its lines (`crate::heapfeed::Reads::check`).
@@ -12462,6 +12469,24 @@ impl HostList {
         let Some(rest) = copy.rest() else { return };
         let wanted = legal_for(copy.flags(), wanted);
         let to = if wanted & !rest == 0 { rest } else { wanted };
+        // Issue #206: never emit graphics-only states (e.g. PIXEL_SHADER_RESOURCE,
+        // RENDER_TARGET, DEPTH_*) on a D3D12_COMMAND_LIST_TYPE_COMPUTE list.
+        const COMPUTE_STATES: u32 = 0x1 | 0x8 | 0x40 | 0x200 | 0x400 | 0x800 | 0x40_0000;
+        if self.compute && rest & !COMPUTE_STATES != 0 {
+            // A texture of the layer's own that rests in graphics-only states (a
+            // mip handle's textures rest in SHADER_READ, pixel and non-pixel
+            // shader resource) cannot be moved by a legacy barrier on a compute
+            // list: leave it where it is and say so once. The depth twins used by
+            // compute lists rest in UNORDERED_ACCESS, which a compute list names.
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                tracing::warn!(
+                    rest = format_args!("{rest:#x}"),
+                    "state move skipped on a compute command list: a layer-owned texture rests in a graphics-only state (said once)"
+                );
+            });
+            return;
+        }
         let from = {
             let mut away = self.away.lock().unwrap_or_else(|e| e.into_inner());
             let at = away.iter().position(|(c, _)| std::sync::Arc::ptr_eq(c, copy));
@@ -12478,9 +12503,6 @@ impl HostList {
             from
         };
         let (from, to) = if self.compute {
-            // Issue #206: never emit graphics-only states (e.g. PIXEL_SHADER_RESOURCE,
-            // RENDER_TARGET, DEPTH_*) on a D3D12_COMMAND_LIST_TYPE_COMPUTE list.
-            const COMPUTE_STATES: u32 = 0x1 | 0x8 | 0x40 | 0x200 | 0x400 | 0x800 | 0x40_0000;
             (from & COMPUTE_STATES, to & COMPUTE_STATES)
         } else {
             (from, to)
@@ -12505,6 +12527,9 @@ impl HostList {
             .iter()
             .filter_map(|(copy, state)| {
                 let rest = copy.rest()?;
+                if self.compute && rest & !COMPUTE_STATES != 0 {
+                    return None;
+                }
                 let (from, to) = if self.compute {
                     (*state & COMPUTE_STATES, rest & COMPUTE_STATES)
                 } else {
