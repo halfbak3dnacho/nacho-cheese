@@ -215,9 +215,11 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
     }
 }
 
-/// Whether the classic panel is shown: it is unless the menu file asks for the new look.
+/// Whether the classic panel is shown: only when the menu file asks for it
+/// (`style = classic`). The new look is the default; `switch_style` keeps
+/// the choice in the file, and `M` toggles either way.
 pub(super) fn classic(s: &State) -> bool {
-    value(s, "style").as_deref() != Some("new")
+    value(s, "style").as_deref() == Some("classic")
 }
 
 /// The console chosen for the next start (true: Series S).
@@ -1648,5 +1650,35 @@ mod dialog_cap_tests {
             assert!(!s.menu.open, "a held key opened the menu: {action:#x}");
             assert!(s.menu.dialog_release.is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod style_tests {
+    use super::*;
+
+    fn with_style(style: Option<&str>) -> State {
+        let mut menu = Menu::default();
+        let mut values = std::collections::BTreeMap::new();
+        if let Some(style) = style {
+            values.insert("style".to_owned(), style.to_owned());
+        }
+        menu.values = Some(values);
+        State {
+            path: std::path::PathBuf::new(),
+            file: super::super::file::File::parse(""),
+            opts: Vec::new(),
+            menu,
+            manager: None,
+            live: false,
+            applied: false,
+        }
+    }
+
+    #[test]
+    fn the_new_look_is_the_default_and_only_a_saved_classic_choice_brings_the_classic_panel() {
+        assert!(!classic(&with_style(None)), "no saved style must open the new look");
+        assert!(!classic(&with_style(Some("new"))));
+        assert!(classic(&with_style(Some("classic"))), "a saved classic choice must stick");
     }
 }
