@@ -353,11 +353,16 @@ pub struct HostShader {
     pub root_uavs: Vec<u8>,
     /// Static table CBVs promoted to native root CBVs
     /// (`LARP_PROMOTE_CBVS`; VODKA v0.8.1's promotion of table constant
-    /// buffers): `(b_reg, table root parameter, table entry)`, sorted by
+    /// buffers): `(b_reg, table root parameter, table entry, end)`, sorted by
     /// `b_reg`. Each `b_reg` is `>=` [`PROMOTED_CBV_BASE`] and is in
     /// [`Self::root_cbvs`] (bound as `b<b_reg>` in [`ROOT_CBV_SPACE`] by the
     /// host, which binds the view the title's table holds at that entry).
-    pub promoted_cbvs: Vec<(u8, u8, u32)>,
+    /// Promoted places are read only at fixed offsets (`s_buffer_load_*` with
+    /// a non-negative immediate offset and no `soffset`); `end` is the
+    /// furthest such read's end in bytes from the view's start, rounded up to
+    /// 16: the host guarantees that many readable bytes from the bound
+    /// address (a root CBV read has no bounds check).
+    pub promoted_cbvs: Vec<(u8, u8, u32, u32)>,
     /// Heap descriptors that can be selected from root state at bind time.
     pub root_indexed_views: Vec<crate::resource::RootIndexedView>,
     /// Table descriptors (root parameter, dword in the table), in order,

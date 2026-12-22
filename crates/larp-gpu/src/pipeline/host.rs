@@ -415,11 +415,13 @@ pub(crate) struct Stage {
     /// Root parameters of its root views: (title root parameter, ours).
     pub(crate) root_cbvs: Vec<(u8, u32)>,
     /// Promoted static table CBVs (`LARP_PROMOTE_CBVS`): (table root parameter, entry, root
-    /// parameter index). Bound as the root CBV `b<PROMOTED_CBV_BASE>+` in `ROOT_CBV_SPACE` by
-    /// `crate::draw` from the constant view the title's table holds at that entry. Diagnostics
-    /// that list root views by `Stage.root_cbvs` do not include them; their tables' entries
-    /// still show their bytes (`draw_bytes`).
-    pub(crate) promoted_cbvs: Vec<(u8, u32, u32)>,
+    /// parameter index, read end in bytes). Bound as the root CBV `b<PROMOTED_CBV_BASE>+` in
+    /// `ROOT_CBV_SPACE` by `crate::draw` from the constant view the title's table holds at that
+    /// entry, with at least `end` readable bytes from that address (the host pads its copy with a
+    /// zero tail: a root CBV read has no bounds check). Diagnostics that list root views by
+    /// `Stage.root_cbvs` do not include them; their tables' entries still show their bytes
+    /// (`draw_bytes`).
+    pub(crate) promoted_cbvs: Vec<(u8, u32, u32, u32)>,
     pub(crate) root_srvs: Vec<(u8, u32)>,
     /// Root UAVs: one-view tables.
     pub(crate) root_uavs: Vec<(u8, u32)>,
@@ -812,7 +814,7 @@ impl HostPipeline {
                     stage.user_data = Some((params.len() as u32, dwords));
                     params.push(user_data_param(dwords, visibility));
                 }
-                let mut promoted_cbvs: Vec<(u8, u32, u32)> = Vec::new();
+                let mut promoted_cbvs: Vec<(u8, u32, u32, u32)> = Vec::new();
                 for (slots, kind, out) in [
                     (
                         &t.root_cbvs,
@@ -879,12 +881,12 @@ impl HostPipeline {
                         let param = params.len() as u32;
                         if kind == D3D12_ROOT_PARAMETER_TYPE_CBV
                             && slot >= larp_shader::emit::PROMOTED_CBV_BASE
-                            && let Some(&(_, table_slot, entry)) =
-                                t.promoted_cbvs.iter().find(|&&(b_reg, _, _)| b_reg == slot)
+                            && let Some(&(_, table_slot, entry, end)) =
+                                t.promoted_cbvs.iter().find(|&&(b_reg, _, _, _)| b_reg == slot)
                         {
                             // A promoted static table CBV: the host binds it from the table entry's
                             // view (`crate::draw`), not from a title root parameter of that index.
-                            promoted_cbvs.push((table_slot, entry, param));
+                            promoted_cbvs.push((table_slot, entry, param, end));
                         } else {
                             out.push((slot, param));
                         }
