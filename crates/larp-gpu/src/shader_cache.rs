@@ -129,6 +129,22 @@ pub(crate) fn host_shader_quad_masked(container: &[u8]) -> Result<HostShader, St
     translation(container, "shader-quad-mask.dxil", translate)
 }
 
+/// The translation made with CBV promotion off (`LARP_PROMOTE_CBVS`), not
+/// from the cache and not recorded there: the unpromoted fallback for a
+/// pipeline whose root signature with promoted CBVs would pass D3D12's
+/// 64-DWORD limit (`pipeline::host`'s lean retry). Replacements are applied
+/// by the caller as for [`host_shader`].
+pub(crate) fn host_shader_unpromoted(container: &[u8], quad_masked: bool) -> Result<HostShader, String> {
+    larp_shader::emit::with_promote_cbvs_disabled(|| {
+        if quad_masked {
+            larp_shader::emit::translate_quad_masked(container)
+        } else {
+            larp_shader::emit::translate(container)
+        }
+        .map_err(|e| e.to_string())
+    })
+}
+
 fn translation(
     container: &[u8],
     id: &'static str,
@@ -227,7 +243,9 @@ fn cached(
     (converter.translate)(container)
 }
 
-const MAGIC: &[u8; 4] = b"VSH1";
+/// VSH2 adds the promoted CBVs (`HostShader::promoted_cbvs`) after the slot
+/// views; VSH1 entries do not decode and their programs translate again.
+const MAGIC: &[u8; 4] = b"VSH2";
 const STAGES: [HwStage; 8] = [
     HwStage::Ls,
     HwStage::Hs,
@@ -338,6 +356,12 @@ fn encode(s: &HostShader) -> Vec<u8> {
         word(&mut out, u32::from(slot));
         word(&mut out, entry);
     }
+    word(&mut out, s.promoted_cbvs.len() as u32);
+    for &(b_reg, slot, entry) in &s.promoted_cbvs {
+        word(&mut out, u32::from(b_reg));
+        word(&mut out, u32::from(slot));
+        word(&mut out, entry);
+    }
     out
 }
 
@@ -423,6 +447,11 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
     for _ in 0..n {
         slot_views.push((u8::try_from(r.word()?).ok()?, r.word()?));
     }
+    let n = r.word()? as usize;
+    let mut promoted_cbvs = Vec::with_capacity(n.min(64));
+    for _ in 0..n {
+        promoted_cbvs.push((u8::try_from(r.word()?).ok()?, u8::try_from(r.word()?).ok()?, r.word()?));
+    }
     r.0.is_empty().then_some(HostShader {
         stage,
         dxil,
@@ -432,6 +461,7 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
         root_cbvs,
         root_srvs,
         root_uavs,
+        promoted_cbvs,
         root_indexed_views,
         half_views,
         half_accesses,
@@ -509,6 +539,7 @@ fn scoped_rules_invalidation_preserves_unaffected_cache_entries() {
             root_cbvs: Vec::new(),
             root_srvs: Vec::new(),
             root_uavs: Vec::new(),
+            promoted_cbvs: vec![(larp_shader::emit::PROMOTED_CBV_BASE + tag, tag, u32::from(tag) * 8)],
             root_indexed_views: Vec::new(),
             half_views: Vec::new(),
             half_accesses: 0,
@@ -537,6 +568,11 @@ fn scoped_rules_invalidation_preserves_unaffected_cache_entries() {
             })
             .expect("cached lookup");
             assert_eq!(got.dxil, vec![0x44, 0x58, 0x42, 0x43, tag]);
+            assert_eq!(
+                got.promoted_cbvs,
+                vec![(larp_shader::emit::PROMOTED_CBV_BASE + tag, tag, u32::from(tag) * 8)],
+                "promoted CBVs must survive the VSH2 round trip"
+            );
         }
         misses.load(Ordering::Relaxed)
     };

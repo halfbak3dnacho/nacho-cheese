@@ -125,11 +125,11 @@ use crate::{ShaderError, io, ir, resource, structure};
 pub use sampler::StaticSampler;
 pub use lower::{
     bvh_fences_enabled, coherent_views_enabled, heap_first_lane_enabled, host_float_bits, host_nvidia, host_uses_wave32,
-    set_host_amd, set_host_max_wave, set_host_nvidia,
+    set_host_amd, set_host_max_wave, set_host_nvidia, with_promote_cbvs_disabled,
 };
 pub use rect::rect_list_gs;
 pub use shader::{
-    BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
+    BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, PROMOTED_CBV_BASE, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
     SLOT_STRIDES_COUNT, SLOT_TABLES, USER_DATA_SPACE, USER_GROUP_BASE, USER_MEMORY_BASE, USER_QUAD_MASK, USER_ZERO,
     USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, heap_view_slot, set_view_heap_limit, set_view_title_limit, view_heap_limit, view_title_limit,
 };
@@ -351,6 +351,13 @@ pub struct HostShader {
     /// Root UAVs (raw buffers) the shader reads or writes: `u<index>` in
     /// [`ROOT_CBV_SPACE`].
     pub root_uavs: Vec<u8>,
+    /// Static table CBVs promoted to native root CBVs
+    /// (`LARP_PROMOTE_CBVS`; VODKA v0.8.1's promotion of table constant
+    /// buffers): `(b_reg, table root parameter, table entry)`, sorted by
+    /// `b_reg`. Each `b_reg` is `>=` [`PROMOTED_CBV_BASE`] and is in
+    /// [`Self::root_cbvs`] (bound as `b<b_reg>` in [`ROOT_CBV_SPACE`] by the
+    /// host, which binds the view the title's table holds at that entry).
+    pub promoted_cbvs: Vec<(u8, u8, u32)>,
     /// Heap descriptors that can be selected from root state at bind time.
     pub root_indexed_views: Vec<crate::resource::RootIndexedView>,
     /// Table descriptors (root parameter, dword in the table), in order,
@@ -501,6 +508,7 @@ pub fn quad_mask_ps(first: &[u8]) -> Result<HostShader, ShaderError> {
         root_cbvs: Vec::new(),
         root_srvs: Vec::new(),
         root_uavs: Vec::new(),
+        promoted_cbvs: Vec::new(),
         root_indexed_views: Vec::new(),
         half_views: Vec::new(),
         half_accesses: 0,
@@ -1358,6 +1366,7 @@ fn emit_program(
         root_cbvs: l.root_cbvs,
         root_srvs: l.root_srvs,
         root_uavs: l.root_uavs,
+        promoted_cbvs: l.promoted_cbvs,
         root_indexed_views: res.root_indexed_views.clone(),
         half_views: l.half_views,
         half_accesses: l.half_accesses,

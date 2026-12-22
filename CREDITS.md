@@ -31,6 +31,12 @@ records them for licence compliance and provenance.
 - VODKA v0.8.1 replacement compute shaders `0908c3a85098c08c`, `6f225b641c5b0708` (with
   `water_transmission.hlsli`), `a25ed0e3d4d521ba`, `b1317a69b11072be` and `eae3498e6553afa8`
   (GPL-3.0-or-later; the HLSL files state their upstream lineage).
+- VODKA v0.8.1 promoted bindings, constant-buffer stage (`LARP_PROMOTE_CBVS`): translator
+  promotion in `emit/lower.rs`, `HostShader::promoted_cbvs`, VSH2 shader cache entries, host root
+  CBV binding in `pipeline/host.rs` / `draw.rs`, replacement interface normalization in
+  `shader_replace.rs`; the two sun-tile compute programs stay unpromoted (VODKA #2571). The four
+  VODKA sidecar replacements that also need promoted SRVs / table SRVs / table UAVs are not
+  included.
 
 ## License notice
 

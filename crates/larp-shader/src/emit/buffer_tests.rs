@@ -316,6 +316,7 @@ mod gpu {
             root_cbvs: l.root_cbvs,
             root_srvs: l.root_srvs,
             root_uavs: l.root_uavs,
+            promoted_cbvs: l.promoted_cbvs,
             root_indexed_views: res.root_indexed_views.clone(),
             half_views: l.half_views,
             half_accesses: l.half_accesses,
@@ -368,6 +369,33 @@ mod gpu {
                 });
             }
         }
+    }
+
+    #[test]
+    fn static_table_cbv_reads_are_promoted_to_native_root_cbvs_when_enabled() {
+        use super::super::by_hash::{Lowering, enter_lowering};
+        use super::super::lower::with_promoted_cbvs;
+
+        // s_load_dwordx4 s[12:15], s[4:7], 0x0 (table slot 1, entry 1);
+        // s_buffer_load_dwordx2 s[16:17], s[12:15], 8 (constants at dwords 8..9 of the view).
+        let mut body = s_load_dwordx4(12, 4).to_vec();
+        body[1] |= 32; // table slot 1, entry 1
+        body.extend([0xf424_0406, (125 << 25) | 8]);
+        body.push(vop1(0x001, 0, sgpr(17)));
+        let _lowering = enter_lowering(Lowering::default());
+        let base = super::super::PROMOTED_CBV_BASE;
+        with_promoted_cbvs(true, || {
+            build_cs_with_table_entry(&body, false, Some((8, ResourceType::Cbv)), |lowered| {
+                assert_eq!(lowered.promoted_cbvs, vec![(base, 1, 1)]);
+                assert!(lowered.root_cbvs.contains(&base));
+            });
+        });
+        with_promoted_cbvs(false, || {
+            build_cs_with_table_entry(&body, false, Some((8, ResourceType::Cbv)), |lowered| {
+                assert!(lowered.promoted_cbvs.is_empty());
+                assert!(!lowered.root_cbvs.contains(&base));
+            });
+        });
     }
 
     #[test]

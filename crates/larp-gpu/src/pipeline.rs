@@ -64,6 +64,9 @@ pub(crate) struct Shader {
     translated: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
+    /// The translation without CBV promotion ([`Shader::unpromoted`]): the lean fallback.
+    unpromoted: OnceLock<Option<Translated>>,
+    quad_unpromoted: OnceLock<Option<Translated>>,
 }
 
 impl std::fmt::Debug for Shader {
@@ -112,6 +115,8 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 container: Arc::from(bytes),
                 translated: OnceLock::new(),
                 quad: OnceLock::new(),
+                unpromoted: OnceLock::new(),
+                quad_unpromoted: OnceLock::new(),
             })
         })
         .clone()
@@ -315,6 +320,44 @@ impl Shader {
             },
         )
     }
+
+    /// The translation made with CBV promotion off (`LARP_PROMOTE_CBVS`): the
+    /// fallback for a pipeline whose root signature with promoted CBVs would
+    /// pass D3D12's 64-DWORD limit (`pipeline::host`'s lean retry), as VODKA
+    /// v0.8.1 retries without promoted bindings. The normal translation when
+    /// nothing was promoted; made on first use otherwise (not in the shader
+    /// cache). No replacement is applied: a program whose translation a
+    /// replacement took has its promoted CBVs normalized away and never needs
+    /// this one (and the program's halves views do not depend on promotion).
+    pub(crate) fn unpromoted(&self) -> Option<&Translated> {
+        if self.translated().is_some_and(|t| t.host.promoted_cbvs.is_empty()) {
+            return self.translated();
+        }
+        timed(&self.unpromoted, || self.make_unpromoted(false))
+    }
+
+    /// [`Shader::unpromoted`] for a pixel program's quad mask variant: checked
+    /// against the variant's own translation (translated separately, with its
+    /// own promotions).
+    pub(crate) fn quad_unpromoted(&self) -> Option<&Translated> {
+        let quad = self.quad_translated()?;
+        if quad.host.promoted_cbvs.is_empty() {
+            return Some(quad);
+        }
+        timed(&self.quad_unpromoted, || self.make_unpromoted(true))
+    }
+
+    fn make_unpromoted(&self, quad_masked: bool) -> Option<Translated> {
+        use larp_shader::{Container, FourCC};
+        crate::descriptor::host::probe_view_limit();
+        let c = Container::parse(&self.container).ok()?;
+        let programs = match c.part(FourCC::DXIL) {
+            Some(part) => larp_shader::native_programs(part.data).ok()?,
+            None => Vec::new(),
+        };
+        let host = crate::shader_cache::host_shader_unpromoted(&self.container, quad_masked).ok()?;
+        Some(native_half(host, programs))
+    }
 }
 
 /// The time taken to have a shader's translation (or its quad mask
@@ -390,6 +433,8 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         container: Arc::from([]),
         translated,
         quad: OnceLock::new(),
+        unpromoted: OnceLock::new(),
+        quad_unpromoted: OnceLock::new(),
     }))
 }
 

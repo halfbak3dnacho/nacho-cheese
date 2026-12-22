@@ -1074,7 +1074,7 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     } else {
         o3_variant?
     };
-    let with = match with_views(host, &file.views) {
+    let mut with = match with_views(host, &file.views) {
         Ok(with) => with,
         Err(why) => {
             REFUSED.fetch_add(1, Relaxed);
@@ -1087,6 +1087,17 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
             return None;
         }
     };
+    // Hand-written replacements read table CBVs through `t252` (`SLOT_TABLES`) and the heap view
+    // slots, not promoted root CBVs (`b<PROMOTED_CBV_BASE>+`). Normalize the interface before
+    // validating the replacement's bindings so stock replacements are never refused on promoted
+    // translations (as VODKA v0.8.1 does).
+    if !with.promoted_cbvs.is_empty() {
+        with.root_cbvs.retain(|&s| s < larp_shader::emit::PROMOTED_CBV_BASE);
+        if !with.root_srvs.contains(&SLOT_TABLES) {
+            with.root_srvs.push(SLOT_TABLES);
+        }
+        with.promoted_cbvs.clear();
+    }
     let undeclared = file.bindings.iter().find_map(|b| {
         let unbounded = b.upper < b.lower || b.upper - b.lower >= 256;
         (unbounded || (b.lower..=b.upper).any(|r| !declared(&with, b, r))).then_some(b)
@@ -1202,6 +1213,7 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
         root_cbvs: Vec::new(),
         root_srvs: Vec::new(),
         root_uavs: Vec::new(),
+        promoted_cbvs: Vec::new(),
         root_indexed_views: Vec::new(),
         half_views: Vec::new(),
         half_accesses: 0,

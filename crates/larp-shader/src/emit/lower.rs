@@ -70,6 +70,8 @@ pub(crate) struct Lowered {
     pub root_cbvs: Vec<u8>,
     pub root_srvs: Vec<u8>,
     pub root_uavs: Vec<u8>,
+    /// See [`super::HostShader::promoted_cbvs`].
+    pub promoted_cbvs: Vec<(u8, u8, u32)>,
     /// See [`super::HostShader::half_views`].
     pub half_views: Vec<(u8, u32)>,
     /// See [`super::HostShader::half_accesses`].
@@ -573,6 +575,10 @@ struct Lower<'a> {
     /// ([`super::HostShader::constant_reads`]): the end of the bytes read
     /// at fixed offsets, and the reads at computed ones.
     constant_reads: BTreeMap<(u8, u32), (u32, u32)>,
+    /// Static table constant views promoted to native root CBVs
+    /// ([`super::HostShader::promoted_cbvs`]): (table root parameter, entry) ->
+    /// register `b<b_reg>` in [`super::ROOT_CBV_SPACE`].
+    promoted_cbvs: BTreeMap<(u8, u32), u8>,
     /// Table entries (root parameter, entry) whose word the code takes as
     /// a view's slot alone, as lowered so far: a handle that does not take
     /// a list's word either way ([`Self::listed`]) was made of it; every
@@ -2337,6 +2343,113 @@ pub(super) fn host_is_amd() -> bool {
     HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// `LARP_PROMOTE_CBVS`: which programs bind their static table constant
+/// buffers as native root CBVs (`b<PROMOTED_CBV_BASE>+` in
+/// [`super::ROOT_CBV_SPACE`], `cbufferLoadLegacy` through the hardware
+/// constant cache) instead of reading them through the table list
+/// (`SLOT_TABLES`) and the heap slot's raw view. Ported from VODKA v0.8.1's
+/// promotion of table constant buffers. Read once; off unless set:
+/// - `1`, `on`, `true`, `yes`, `all`: every compute, pixel, vertex and mesh
+///   program;
+/// - stage names (`cs`, `ps`, `vs`, `ms`; one or more, comma-separated):
+///   those stages;
+/// - program hashes in hex (comma-separated): those programs.
+///
+/// `0`, `off`, `false`, `no`, or a value with no usable entry: off. Part of
+/// the translation: the shader cache keys on it (`crate::SWITCHES`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CbvPromotion {
+    Off,
+    All,
+    Stages(u8),
+    Hashes(Vec<u64>),
+}
+
+fn cbv_promotion_mode() -> &'static CbvPromotion {
+    static MODE: std::sync::OnceLock<CbvPromotion> = std::sync::OnceLock::new();
+    MODE.get_or_init(|| match std::env::var("LARP_PROMOTE_CBVS") {
+        Ok(raw) => parse_cbv_promotion(&raw),
+        Err(_) => CbvPromotion::Off,
+    })
+}
+
+/// [`CbvPromotion`] for a `LARP_PROMOTE_CBVS` value (see [`cbv_promotion_mode`]).
+fn parse_cbv_promotion(raw: &str) -> CbvPromotion {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() || matches!(s.as_str(), "0" | "off" | "false" | "no") {
+        return CbvPromotion::Off;
+    }
+    if matches!(s.as_str(), "1" | "on" | "true" | "yes" | "all") {
+        return CbvPromotion::All;
+    }
+    let parts: Vec<&str> = s.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
+    let stage_bit = |p: &str| match p {
+        "cs" => Some(1u8),
+        "ps" => Some(2),
+        "vs" => Some(4),
+        "ms" => Some(8),
+        _ => None,
+    };
+    if !parts.is_empty() && parts.iter().all(|p| stage_bit(p).is_some()) {
+        return CbvPromotion::Stages(parts.iter().filter_map(|p| stage_bit(p)).fold(0, |a, b| a | b));
+    }
+    let hashes: Vec<u64> = parts
+        .iter()
+        .filter_map(|p| u64::from_str_radix(p.trim_start_matches("0x"), 16).ok())
+        .collect();
+    if hashes.is_empty() {
+        CbvPromotion::Off
+    } else {
+        CbvPromotion::Hashes(hashes)
+    }
+}
+
+/// The two sun-tile compute programs kept unpromoted on every vendor (VODKA
+/// v0.8.1 #2571): with promoted bindings they misclassified whole 16x16
+/// tiles on AMD and Intel cards (black blocks).
+const SUN_TILE_UNPROMOTED: [u64; 2] = [0x2f03_a2df_1050_3cef, 0x9991_e29f_eaa2_6e3e];
+
+thread_local! {
+    /// Set while a translation is made without CBV promotion ([`with_promote_cbvs_disabled`]).
+    static PROMOTE_CBVS_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with CBV promotion disabled on this thread, whatever
+/// `LARP_PROMOTE_CBVS` says: the unpromoted translation for a pipeline whose
+/// root signature with promoted CBVs would pass D3D12's 64-DWORD limit
+/// (`pipeline::host`'s lean retry). Not a cached translation.
+pub fn with_promote_cbvs_disabled<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PROMOTE_CBVS_DISABLED.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(PROMOTE_CBVS_DISABLED.with(|c| c.replace(true)));
+    f()
+}
+
+thread_local! {
+    /// Tests: force the promotion decision on this thread (`None`: the
+    /// environment's choice), as `LARP_PROMOTE_CBVS` is read once.
+    #[cfg(test)]
+    static PROMOTE_CBVS_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with CBV promotion forced on (`true`) or off (`false`) on this
+/// thread; the sun-tile guard still wins. For tests.
+#[cfg(test)]
+pub(super) fn with_promoted_cbvs<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PROMOTE_CBVS_TEST.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(PROMOTE_CBVS_TEST.with(|c| c.replace(Some(on))));
+    f()
+}
+
 /// `LARP_COHERENT_VIEWS` (#1119): `1` on, `0` off; unset, on for an AMD
 /// host only (a WGP's two CUs have separate vector caches; NVIDIA's SM does
 /// not, and pays for globally coherent UAVs for nothing). The variable is
@@ -3264,6 +3377,7 @@ impl<'a> Lower<'a> {
             half_views: Default::default(),
             half_accesses: 0,
             constant_reads: BTreeMap::new(),
+            promoted_cbvs: BTreeMap::new(),
             slot_entries: Default::default(),
             halves_only: Default::default(),
             samplers: Vec::new(),
@@ -3995,6 +4109,7 @@ impl<'a> Lower<'a> {
         super::shader::HEAP_HANDLES.with(|h| h.borrow_mut().clear());
         let p = self.x.p;
         self.halves_only = self.places_read_as_halves();
+        self.promoted_cbvs = self.plan_promoted_cbvs();
         let order = crate::ir::reverse_postorder(&p.blocks);
         for (n, &b) in order.iter().enumerate() {
             self.rpo[b] = n;
@@ -4139,7 +4254,16 @@ impl<'a> Lower<'a> {
         }
         let user_data = self.user_reads.values().copied().collect();
         self.s.samplers = self.samplers.len() as u32;
-        let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
+        let root_cbvs: Vec<u8> = self.s.root_cbvs.iter().map(|r| r.0).collect();
+        // Promoted CBVs are root CBVs the reads emitted (`root_cbv_handle`): keep only those,
+        // as (b_reg, table root parameter, table entry), in register order.
+        let mut promoted_cbvs: Vec<(u8, u8, u32)> = self
+            .promoted_cbvs
+            .iter()
+            .filter(|&(_, b_reg)| root_cbvs.contains(b_reg))
+            .map(|(&(slot, entry), &b_reg)| (b_reg, slot, entry))
+            .collect();
+        promoted_cbvs.sort_unstable_by_key(|&(b_reg, _, _)| b_reg);
         let root_srvs = self.s.root_srvs.iter().map(|r| r.0).collect();
         let root_uavs = self.s.root_uavs.iter().map(|r| r.0).collect();
         let cmp_samplers = self.s.cmp_samplers;
@@ -4164,6 +4288,7 @@ impl<'a> Lower<'a> {
             root_cbvs,
             root_srvs,
             root_uavs,
+            promoted_cbvs,
             half_views: std::mem::take(&mut self.half_views).into_iter().collect(),
             half_accesses: self.half_accesses,
             lds_meetings: self.lds_counts,
@@ -8882,9 +9007,14 @@ impl<'a> Lower<'a> {
             }
             _ => None,
         };
-        // A table's constant view: its bytes where they lie
+        // A promoted static table constant view: native root CBV (`b<b_reg>` in
+        // `ROOT_CBV_SPACE`, `cbufferLoadLegacy` through the hardware constant cache).
+        // Otherwise a table's constant view: its bytes where they lie
         // ([`Self::table_constants`]).
-        if let Some((h, at)) = self.table_constants(src)? {
+        let h = if let Some(b_reg) = self.promoted_cbv_reg(src) {
+            self.note_constants(src, constant.map(|base| base.saturating_add(4 * count)));
+            self.s.root_cbv_handle(b_reg)
+        } else if let Some((h, at)) = self.table_constants(src)? {
             self.note_constants(src, constant.map(|base| base.saturating_add(4 * count)));
             let mut rows: HashMap<u32, V> = HashMap::new();
             for k in 0..count {
@@ -8911,8 +9041,9 @@ impl<'a> Lower<'a> {
                 self.write(inst, Reg::S(code + k as u8), x, None);
             }
             return Ok(());
-        }
-        let h = self.handle(site, src, false, (13, 0x1_0000))?;
+        } else {
+            self.handle(site, src, false, (13, 0x1_0000))?
+        };
         let mut rows: HashMap<u32, V> = HashMap::new();
         for k in 0..count {
             let x = match constant {
@@ -10137,6 +10268,171 @@ impl<'a> Lower<'a> {
         );
         let x = self.s.m.extract(c, r, 0);
         self.as_int(x)
+    }
+
+    /// Whether `LARP_PROMOTE_CBVS` promotes this program's static table CBVs
+    /// to native root CBVs (see [`cbv_promotion_mode`]).
+    fn cbv_promotion_on(&self) -> bool {
+        if PROMOTE_CBVS_DISABLED.with(|c| c.get()) {
+            return false;
+        }
+        let hash = super::by_hash::current_hash();
+        if SUN_TILE_UNPROMOTED.contains(&hash) {
+            return false;
+        }
+        #[cfg(test)]
+        if let Some(on) = PROMOTE_CBVS_TEST.with(|c| c.get()) {
+            return on;
+        }
+        let mode = cbv_promotion_mode();
+        if *mode == CbvPromotion::Off {
+            return false;
+        }
+        let stage = self.x.native.stage;
+        match mode {
+            CbvPromotion::Off => false,
+            CbvPromotion::All => matches!(stage, HwStage::Cs | HwStage::Ps | HwStage::Vs | HwStage::Ms),
+            CbvPromotion::Stages(mask) => match stage {
+                HwStage::Cs => mask & 1 != 0,
+                HwStage::Ps => mask & 2 != 0,
+                HwStage::Vs => mask & 4 != 0,
+                HwStage::Ms => mask & 8 != 0,
+                _ => false,
+            },
+            CbvPromotion::Hashes(hashes) => hashes.contains(&hash),
+        }
+    }
+
+    /// Selects static, proven-CBV table entries to promote to native root
+    /// CBVs, assigning `b<PROMOTED_CBV_BASE> + rank` by read weight (heaviest
+    /// first, ties by place). The root signature keeps within D3D12's
+    /// 64-DWORD limit: the estimate counts the user data, the title's root
+    /// descriptors (2 DWORDs each), an allowance of 10 DWORDs for the host's
+    /// own root views, and 2 DWORDs per promoted CBV, with per-stage caps
+    /// (compute 14, pixel 4, vertex/mesh 2 — graphics stages share the root
+    /// signature and a quad-mask pixel stage adds another).
+    fn plan_promoted_cbvs(&self) -> BTreeMap<(u8, u32), u8> {
+        if !self.cbv_promotion_on() {
+            return BTreeMap::new();
+        }
+        let stage = self.x.native.stage;
+        let ud_est = self
+            .x
+            .native
+            .layout
+            .iter()
+            .map(|e| u32::from(e.user_data) + e.sgprs)
+            .max()
+            .unwrap_or(0)
+            .min(32)
+            .next_multiple_of(4);
+        let root_desc_dw = self
+            .x
+            .native
+            .layout
+            .iter()
+            .filter(|e| e.root == RootType::Descriptor)
+            .count() as u32
+            * 2;
+        // The host's own root views (tables, shifts, strides, memory, faults, structures, positions).
+        let sys_dw = 10;
+        let left = 60u32.saturating_sub(ud_est + root_desc_dw + sys_dw) / 2;
+        let max_promoted = match stage {
+            HwStage::Cs => 14.min(left) as usize,
+            HwStage::Ps => 4.min(left) as usize,
+            HwStage::Vs | HwStage::Ms => 2.min(left) as usize,
+            _ => 0,
+        };
+        if max_promoted == 0 {
+            return BTreeMap::new();
+        }
+        let mut ranked = self.cbv_candidates();
+        // Promote the most heavily read CBVs first; ties broken deterministically.
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        ranked.truncate(max_promoted);
+        ranked
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (place, _))| (place, super::shader::PROMOTED_CBV_BASE + idx as u8))
+            .collect()
+    }
+
+    /// The table places (root parameter, entry) every use of which in the
+    /// program is a read of a constant buffer at a fixed place of a table,
+    /// with their read counts (one a use). In place order.
+    ///
+    /// What this guarantees: every tracked descriptor read (`s_buffer_load_*`
+    /// and untyped buffer loads of a CBV's descriptor, with its
+    /// non-CBV-role leaves, e.g. samplers paired with it, banned) over the
+    /// place is a CBV read at a fixed place, and no dynamic/waterfall read
+    /// names it. It does not look at leaves the descriptor tracking does not
+    /// enter, so a promoted place may still be read through the table
+    /// elsewhere; the table stays bound and both paths read the same bytes
+    /// at draw time, so that is harmless (VODKA v0.8.1's candidates likewise
+    /// only inspect tracked sites).
+    fn cbv_candidates(&self) -> Vec<((u8, u32), u64)> {
+        let mut counts: BTreeMap<(u8, u32), u64> = BTreeMap::new();
+        let mut banned: HashSet<(u8, u32)> = HashSet::new();
+        let ban_leaves = |src: &Source, banned: &mut HashSet<(u8, u32)>| {
+            for leaf in src.leaves() {
+                if let Some((slot, dword)) = self.table_place(leaf)
+                    && dword % 8 == 0
+                {
+                    banned.insert((slot, dword / 8));
+                }
+            }
+        };
+        for (b, block) in self.x.p.blocks.iter().enumerate() {
+            for (i, inst) in block.insts.iter().enumerate() {
+                let site = (b, i);
+                let Some(&src) = self.descriptors.get(&(site, false)) else {
+                    continue;
+                };
+                let cbv_read = match &inst.fields {
+                    Fields::Smem { .. } => self.used_kind(src).is_some_and(|u| u.kind == ResourceType::Cbv),
+                    Fields::Buffer { .. } => {
+                        let name = inst.name();
+                        let typed = name.contains("_format_");
+                        let is_load = name.contains("_load_");
+                        !typed && is_load && self.used_kind(src).is_some_and(|u| u.kind == ResourceType::Cbv)
+                    }
+                    _ => false,
+                };
+                if cbv_read {
+                    if let Source::Loaded { load, .. } = src
+                        && !self.x.res.waterfall.loads.contains(load)
+                        && let Some((slot, dword)) = self.table_place(src)
+                        && dword % 8 == 0
+                    {
+                        *counts.entry((slot, dword / 8)).or_insert(0) += 1;
+                    } else {
+                        ban_leaves(src, &mut banned);
+                    }
+                } else {
+                    ban_leaves(src, &mut banned);
+                }
+            }
+        }
+        counts
+            .into_iter()
+            .filter(|(k, _)| !banned.contains(k))
+            .collect()
+    }
+
+    /// Returns the promoted root-CBV register (`>= PROMOTED_CBV_BASE`) if
+    /// `src` is a static, wave-uniform table CBV selected for promotion.
+    fn promoted_cbv_reg(&self, src: &Source) -> Option<u8> {
+        let Source::Loaded { load, .. } = src else {
+            return None;
+        };
+        if self.x.res.waterfall.loads.contains(load) {
+            return None;
+        }
+        let (slot, dword) = self.table_place(src)?;
+        if dword % 8 != 0 {
+            return None;
+        }
+        self.promoted_cbvs.get(&(slot, dword / 8)).copied()
     }
 
     /// A read of the table's constant view `src` names, for
@@ -14478,15 +14774,21 @@ impl<'a> Lower<'a> {
             let Some(Operand::Vector { reg, .. }) = *data else {
                 return Err("a buffer result");
             };
-            // A table's constant view: its bytes where they lie
-            // ([`Self::table_constants`]).
-            let placed = self.table_constants(src)?;
-            if placed.is_some() {
+            // A promoted static table constant view: a native root CBV; otherwise a table's
+            // constant view: its bytes where they lie ([`Self::table_constants`]).
+            let (placed, h) = if let Some(b_reg) = self.promoted_cbv_reg(src) {
                 self.note_constants(src, None);
-            }
-            let h = match placed {
-                Some((h, _)) => h,
-                None => self.handle(site, src, false, (13, 0x1_0000))?,
+                (None, self.s.root_cbv_handle(b_reg))
+            } else {
+                let placed = self.table_constants(src)?;
+                if placed.is_some() {
+                    self.note_constants(src, None);
+                }
+                let h = match placed {
+                    Some((h, _)) => h,
+                    None => self.handle(site, src, false, (13, 0x1_0000))?,
+                };
+                (placed, h)
             };
             for k in 0..count {
                 let four = self.s.m.i32(4 * k);
@@ -17127,5 +17429,34 @@ mod walked_tests {
         // no condition: new once, then every walk from that join is old
         assert!(walked.first(Value(1), &[]));
         assert!(!walked.first(Value(1), &[(0, false)]));
+    }
+}
+
+#[cfg(test)]
+mod promote_cbv_tests {
+    use super::{CbvPromotion, SUN_TILE_UNPROMOTED, parse_cbv_promotion};
+
+    #[test]
+    fn larp_promote_cbvs_values_parse_to_modes() {
+        for off in ["", "  ", "0", "off", "OFF", "false", "no", "zzz"] {
+            assert_eq!(parse_cbv_promotion(off), CbvPromotion::Off, "{off:?}");
+        }
+        for all in ["1", "on", "true", "yes", "all", " ALL "] {
+            assert_eq!(parse_cbv_promotion(all), CbvPromotion::All, "{all:?}");
+        }
+        assert_eq!(parse_cbv_promotion("cs"), CbvPromotion::Stages(1));
+        assert_eq!(parse_cbv_promotion("ps"), CbvPromotion::Stages(2));
+        assert_eq!(parse_cbv_promotion("cs, ps"), CbvPromotion::Stages(3));
+        assert_eq!(parse_cbv_promotion("vs,ms"), CbvPromotion::Stages(12));
+        assert_eq!(
+            parse_cbv_promotion("2f03a2df10503cef"),
+            CbvPromotion::Hashes(vec![0x2f03_a2df_1050_3cef])
+        );
+        assert_eq!(
+            parse_cbv_promotion("0x2dc364df5d3278b8, 940C2635DC1312F4"),
+            CbvPromotion::Hashes(vec![0x2dc3_64df_5d32_78b8, 0x940c_2635_dc13_12f4])
+        );
+        // The sun-tile guard hashes are the two programs kept unpromoted on every vendor.
+        assert_eq!(SUN_TILE_UNPROMOTED, [0x2f03_a2df_1050_3cef, 0x9991_e29f_eaa2_6e3e]);
     }
 }
