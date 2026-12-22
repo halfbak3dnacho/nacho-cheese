@@ -71,7 +71,7 @@ pub(crate) struct Lowered {
     pub root_srvs: Vec<u8>,
     pub root_uavs: Vec<u8>,
     /// See [`super::HostShader::promoted_cbvs`].
-    pub promoted_cbvs: Vec<(u8, u8, u32)>,
+    pub promoted_cbvs: Vec<(u8, u8, u32, u32)>,
     /// See [`super::HostShader::half_views`].
     pub half_views: Vec<(u8, u32)>,
     /// See [`super::HostShader::half_accesses`].
@@ -4256,14 +4256,22 @@ impl<'a> Lower<'a> {
         self.s.samplers = self.samplers.len() as u32;
         let root_cbvs: Vec<u8> = self.s.root_cbvs.iter().map(|r| r.0).collect();
         // Promoted CBVs are root CBVs the reads emitted (`root_cbv_handle`): keep only those,
-        // as (b_reg, table root parameter, table entry), in register order.
-        let mut promoted_cbvs: Vec<(u8, u8, u32)> = self
+        // as (b_reg, table root parameter, table entry, read end), in register order. The end is
+        // the furthest fixed read of the place (bytes from the view's start), rounded up to the
+        // 16-byte row `cbufferLoadLegacy` reads; the host pads the copy it binds to that many
+        // bytes with a zero tail (a root CBV read has no bounds check).
+        let mut promoted_cbvs: Vec<(u8, u8, u32, u32)> = self
             .promoted_cbvs
             .iter()
             .filter(|&(_, b_reg)| root_cbvs.contains(b_reg))
-            .map(|(&(slot, entry), &b_reg)| (b_reg, slot, entry))
+            .map(|(&(slot, entry), &b_reg)| {
+                // `constant_reads` is keyed by `(slot, dword)` where `dword` is the table entry's
+                // first dword (8 per 32-byte entry); `promoted_cbvs` is keyed by `(slot, entry)`.
+                let end = self.constant_reads.get(&(slot, entry * 8)).map_or(0, |&(end, _)| end);
+                (b_reg, slot, entry, end.max(16).next_multiple_of(16))
+            })
             .collect();
-        promoted_cbvs.sort_unstable_by_key(|&(b_reg, _, _)| b_reg);
+        promoted_cbvs.sort_unstable_by_key(|&(b_reg, _, _, _)| b_reg);
         let root_srvs = self.s.root_srvs.iter().map(|r| r.0).collect();
         let root_uavs = self.s.root_uavs.iter().map(|r| r.0).collect();
         let cmp_samplers = self.s.cmp_samplers;
@@ -9008,10 +9016,11 @@ impl<'a> Lower<'a> {
             _ => None,
         };
         // A promoted static table constant view: native root CBV (`b<b_reg>` in
-        // `ROOT_CBV_SPACE`, `cbufferLoadLegacy` through the hardware constant cache).
+        // `ROOT_CBV_SPACE`, `cbufferLoadLegacy` through the hardware constant cache). Only a read
+        // at a fixed offset (`constant` is `Some`): a dynamic offset falls to the table path.
         // Otherwise a table's constant view: its bytes where they lie
         // ([`Self::table_constants`]).
-        let h = if let Some(b_reg) = self.promoted_cbv_reg(src) {
+        let h = if let Some(b_reg) = self.promoted_cbv_reg(src).filter(|_| constant.is_some()) {
             self.note_constants(src, constant.map(|base| base.saturating_add(4 * count)));
             self.s.root_cbv_handle(b_reg)
         } else if let Some((h, at)) = self.table_constants(src)? {
@@ -10389,12 +10398,20 @@ impl<'a> Lower<'a> {
                     continue;
                 };
                 let cbv_read = match &inst.fields {
-                    Fields::Smem { .. } => self.used_kind(src).is_some_and(|u| u.kind == ResourceType::Cbv),
-                    Fields::Buffer { .. } => {
-                        let name = inst.name();
-                        let typed = name.contains("_format_");
-                        let is_load = name.contains("_load_");
-                        !typed && is_load && self.used_kind(src).is_some_and(|u| u.kind == ResourceType::Cbv)
+                    // Only a constant read at an offset fixed in the code (a non-negative immediate
+                    // offset, no `soffset` SGPR): the read stays inside the view. A root CBV read is
+                    // not bounds-checked like the table path's raw view, so a read at a dynamic
+                    // offset (computed or per-lane indexed) or through the buffer unit bans the
+                    // place: it stays on the table path. The host pads the bound copy to the place's
+                    // furthest fixed read end (a negative offset wraps when taken as unsigned, so the
+                    // immediate must be >= 0). The offset is a signed 21-bit field; the 0xFFC0 policy
+                    // bound leaves room for the largest scalar load (dwordx16, 64 bytes) so the padded
+                    // end stays within the 64 KiB the host will pad. Larger offsets stay on the table
+                    // path.
+                    Fields::Smem { offset, soffset, .. } => {
+                        (0..=0xFFC0).contains(offset)
+                            && matches!(soffset, Operand::Scalar { code: NULL, .. })
+                            && self.used_kind(src).is_some_and(|u| u.kind == ResourceType::Cbv)
                     }
                     _ => false,
                 };
@@ -14774,21 +14791,16 @@ impl<'a> Lower<'a> {
             let Some(Operand::Vector { reg, .. }) = *data else {
                 return Err("a buffer result");
             };
-            // A promoted static table constant view: a native root CBV; otherwise a table's
-            // constant view: its bytes where they lie ([`Self::table_constants`]).
-            let (placed, h) = if let Some(b_reg) = self.promoted_cbv_reg(src) {
+            // A table's constant view: its bytes where they lie
+            // ([`Self::table_constants`]). (Places read through the buffer unit are never
+            // promoted: only fixed-offset scalar constant reads are.)
+            let placed = self.table_constants(src)?;
+            if placed.is_some() {
                 self.note_constants(src, None);
-                (None, self.s.root_cbv_handle(b_reg))
-            } else {
-                let placed = self.table_constants(src)?;
-                if placed.is_some() {
-                    self.note_constants(src, None);
-                }
-                let h = match placed {
-                    Some((h, _)) => h,
-                    None => self.handle(site, src, false, (13, 0x1_0000))?,
-                };
-                (placed, h)
+            }
+            let h = match placed {
+                Some((h, _)) => h,
+                None => self.handle(site, src, false, (13, 0x1_0000))?,
             };
             for k in 0..count {
                 let four = self.s.m.i32(4 * k);

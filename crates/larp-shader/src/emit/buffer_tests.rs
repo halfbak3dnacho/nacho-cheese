@@ -386,13 +386,49 @@ mod gpu {
         let base = super::super::PROMOTED_CBV_BASE;
         with_promoted_cbvs(true, || {
             build_cs_with_table_entry(&body, false, Some((8, ResourceType::Cbv)), |lowered| {
-                assert_eq!(lowered.promoted_cbvs, vec![(base, 1, 1)]);
+                assert_eq!(lowered.promoted_cbvs, vec![(base, 1, 1, 16)]);
                 assert!(lowered.root_cbvs.contains(&base));
             });
         });
         with_promoted_cbvs(false, || {
             build_cs_with_table_entry(&body, false, Some((8, ResourceType::Cbv)), |lowered| {
                 assert!(lowered.promoted_cbvs.is_empty());
+                assert!(!lowered.root_cbvs.contains(&base));
+            });
+        });
+        // A read at a register offset (`soffset` s0, no immediate): stays on the table path, as a
+        // root CBV read has no bounds check.
+        let mut dynamic = s_load_dwordx4(12, 4).to_vec();
+        dynamic[1] |= 32; // table slot 1, entry 1
+        dynamic.extend([0xf424_0406, 0]);
+        dynamic.push(vop1(0x001, 0, sgpr(17)));
+        with_promoted_cbvs(true, || {
+            build_cs_with_table_entry(&dynamic, false, Some((8, ResourceType::Cbv)), |lowered| {
+                assert!(lowered.promoted_cbvs.is_empty(), "a dynamic-offset CBV read must not be promoted");
+                assert!(!lowered.root_cbvs.contains(&base));
+            });
+        });
+        // A fixed read far into the view: the recorded end (furthest read end, bytes, rounded to
+        // 16) must cover it (0x100 + 8 bytes for dwordx2), not just the first row.
+        let mut large = s_load_dwordx4(12, 4).to_vec();
+        large[1] |= 32; // table slot 1, entry 1
+        large.extend([0xf424_0406, (125 << 25) | 0x100]);
+        large.push(vop1(0x001, 0, sgpr(17)));
+        with_promoted_cbvs(true, || {
+            build_cs_with_table_entry(&large, false, Some((8, ResourceType::Cbv)), |lowered| {
+                assert_eq!(lowered.promoted_cbvs, vec![(base, 1, 1, 0x110)], "end must cover the 0x100 read");
+                assert!(lowered.root_cbvs.contains(&base));
+            });
+        });
+        // A fixed read beyond the planner's 0xFFC0 bound (plus the largest 64-byte load) would need
+        // more than 64 KiB of padding: stays on the table path.
+        let mut far = s_load_dwordx4(12, 4).to_vec();
+        far[1] |= 32; // table slot 1, entry 1
+        far.extend([0xf424_0406, (125 << 25) | 0xFFE0]);
+        far.push(vop1(0x001, 0, sgpr(17)));
+        with_promoted_cbvs(true, || {
+            build_cs_with_table_entry(&far, false, Some((8, ResourceType::Cbv)), |lowered| {
+                assert!(lowered.promoted_cbvs.is_empty(), "a read past the padding bound must not be promoted");
                 assert!(!lowered.root_cbvs.contains(&base));
             });
         });

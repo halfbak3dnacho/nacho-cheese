@@ -243,9 +243,10 @@ fn cached(
     (converter.translate)(container)
 }
 
-/// VSH2 adds the promoted CBVs (`HostShader::promoted_cbvs`) after the slot
-/// views; VSH1 entries do not decode and their programs translate again.
-const MAGIC: &[u8; 4] = b"VSH2";
+/// VSH3 adds the fixed read end to the promoted CBVs (`HostShader::promoted_cbvs`);
+/// VSH2 entries (three words per entry) and older do not decode and their programs
+/// translate again.
+const MAGIC: &[u8; 4] = b"VSH3";
 const STAGES: [HwStage; 8] = [
     HwStage::Ls,
     HwStage::Hs,
@@ -357,10 +358,11 @@ fn encode(s: &HostShader) -> Vec<u8> {
         word(&mut out, entry);
     }
     word(&mut out, s.promoted_cbvs.len() as u32);
-    for &(b_reg, slot, entry) in &s.promoted_cbvs {
+    for &(b_reg, slot, entry, end) in &s.promoted_cbvs {
         word(&mut out, u32::from(b_reg));
         word(&mut out, u32::from(slot));
         word(&mut out, entry);
+        word(&mut out, end);
     }
     out
 }
@@ -450,7 +452,12 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
     let n = r.word()? as usize;
     let mut promoted_cbvs = Vec::with_capacity(n.min(64));
     for _ in 0..n {
-        promoted_cbvs.push((u8::try_from(r.word()?).ok()?, u8::try_from(r.word()?).ok()?, r.word()?));
+        promoted_cbvs.push((
+            u8::try_from(r.word()?).ok()?,
+            u8::try_from(r.word()?).ok()?,
+            r.word()?,
+            r.word()?,
+        ));
     }
     r.0.is_empty().then_some(HostShader {
         stage,
@@ -539,7 +546,7 @@ fn scoped_rules_invalidation_preserves_unaffected_cache_entries() {
             root_cbvs: Vec::new(),
             root_srvs: Vec::new(),
             root_uavs: Vec::new(),
-            promoted_cbvs: vec![(larp_shader::emit::PROMOTED_CBV_BASE + tag, tag, u32::from(tag) * 8)],
+            promoted_cbvs: vec![(larp_shader::emit::PROMOTED_CBV_BASE + tag, tag, u32::from(tag) * 8, u32::from(tag) * 16 + 16)],
             root_indexed_views: Vec::new(),
             half_views: Vec::new(),
             half_accesses: 0,
@@ -570,8 +577,8 @@ fn scoped_rules_invalidation_preserves_unaffected_cache_entries() {
             assert_eq!(got.dxil, vec![0x44, 0x58, 0x42, 0x43, tag]);
             assert_eq!(
                 got.promoted_cbvs,
-                vec![(larp_shader::emit::PROMOTED_CBV_BASE + tag, tag, u32::from(tag) * 8)],
-                "promoted CBVs must survive the VSH2 round trip"
+                vec![(larp_shader::emit::PROMOTED_CBV_BASE + tag, tag, u32::from(tag) * 8, u32::from(tag) * 16 + 16)],
+                "promoted CBVs must survive the VSH3 round trip"
             );
         }
         misses.load(Ordering::Relaxed)

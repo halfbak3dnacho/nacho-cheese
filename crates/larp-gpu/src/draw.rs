@@ -2001,6 +2001,88 @@ pub(crate) fn dispatched() -> u64 {
     DISPATCHED.load(Ordering::Relaxed)
 }
 
+/// A root constant buffer view for a promoted CBV at `address` with at least `need` readable
+/// bytes: the host copy itself when it is 256-byte aligned and has that room, else a copy in the
+/// list's scratch memory zero-padded to `need` (a root CBV read has no bounds check; the shader's
+/// fixed reads end within `need`). `upload` is the GPU address of the list's upload block holding
+/// `address` and the room the block has from there, if any. Card-owned memory (GPU-written
+/// constants) takes [`root_view`] as root views always have.
+fn root_cbv_padded(
+    list: &HostList,
+    memo: &mut Memo,
+    address: u64,
+    size: u64,
+    need: u64,
+    upload: Option<(u64, u64)>,
+) -> Option<u64> {
+    if crate::shadow::in_null_page(address) {
+        return crate::shadow::zeros();
+    }
+    if let Some((gpu, room)) = upload
+        && gpu % 256 == 0
+        && room >= need
+    {
+        return Some(gpu);
+    }
+    let shadow = memo.find(address, 1, Asker::RootCbv)?;
+    if shadow.owned() {
+        // Card-owned constants: the host copy cannot be padded from title memory. Only the direct
+        // card view is safe: it needs a 256-byte aligned address and the 64 KiB-rounded allocation
+        // (`Shadow::room`) must cover the shader's fixed reads. `root_view`'s copy paths use
+        // `left`, not the padding; they are not taken here.
+        let gpu = shadow.gpu(address);
+        if gpu % 256 != 0 || shadow.room(address) < need {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                tracing::warn!(
+                    address = format!("{address:#x}"),
+                    need,
+                    room = shadow.room(address),
+                    aligned = gpu % 256 == 0,
+                    "promoted CBV: card-owned constants cannot cover the shader's fixed reads; zeros bound"
+                );
+            });
+            return zero_cbv(list, need);
+        }
+        return root_view(list, memo, address, size);
+    }
+    let ask = if size != 0 { Ask::sized(Who::RootCbv, need) } else { Ask::sizeless(Who::RootCbv) };
+    let have = shadow.left(address).min(need);
+    let gpu = shadow.gpu(address);
+    shadow.refresh(list, address, have, ask);
+    if gpu % 256 == 0 && shadow.room(address) >= need {
+        return Some(gpu);
+    }
+    let Some((gpu, to)) = list.scratch(need) else {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::warn!(
+                address = format!("{address:#x}"),
+                need,
+                "promoted CBV: no scratch memory for the zero-padded constant copy; zeros bound"
+            );
+        });
+        return None;
+    };
+    // SAFETY: `to` is `need` bytes of the list's scratch memory, written on the CPU before the
+    // list is submitted; the deferred fill then writes the title's `have` bytes at its start.
+    unsafe { std::ptr::write_bytes(to, 0, need as usize) };
+    list.defer_fill(to, address as *const u8, have as usize, crate::host::StepFrom::FillRoot);
+    Some(gpu)
+}
+
+/// A zero buffer of at least `need` bytes for a promoted CBV the title did not set: the zero
+/// page when it covers `need`, else a zeroed scratch range of the list.
+fn zero_cbv(list: &HostList, need: u64) -> Option<u64> {
+    if need <= 0x1_0000 {
+        return crate::shadow::zeros();
+    }
+    let (gpu, to) = list.scratch(need)?;
+    // SAFETY: `to` is `need` bytes of the list's scratch memory, written on the CPU.
+    unsafe { std::ptr::write_bytes(to, 0, need as usize) };
+    Some(gpu)
+}
+
 /// The host address of a root constant buffer view: its buffer's host
 /// copy, or for a constant buffer not 256-byte aligned there (the console
 /// needs 16) a copy in upload memory.
@@ -3722,21 +3804,28 @@ impl State {
             }
             // Promoted static table CBVs (`LARP_PROMOTE_CBVS`): native root CBVs (`b128+` in
             // `ROOT_CBV_SPACE`) bound from the constant view the title's table holds at the entry
-            // the shader reads. The shader binds every promoted CBV at every draw, so a missing
-            // table, entry or host copy reads as the zero page (as an unset root view does).
-            for &(table_slot, entry, param) in &stage.promoted_cbvs {
+            // the shader reads. Its fixed reads end within `end` bytes of the view's start, so the
+            // bound address has at least `end` readable bytes: the host copy when it has that room,
+            // else a zero-padded copy in the list's scratch memory (a root CBV read is not bounds
+            // checked). A missing table, entry or copy binds a zero buffer of `end` bytes.
+            for &(table_slot, entry, param, end) in &stage.promoted_cbvs {
+                let need = u64::from(end.max(16));
                 let view = match self.roots_ref(compute).get(usize::from(table_slot)) {
                     Some(&Root::Table(table)) => crate::descriptor::view(table + u64::from(entry) * 32),
                     _ => None,
                 };
                 let gpu = match view {
                     Some(crate::descriptor::View::Constant(address, size)) => {
-                        let size = u64::from(size);
-                        let block = self
-                            .upload_view(list, address)
-                            .map(|(_, _, gpu, _)| gpu)
-                            .filter(|gpu| gpu % 256 == 0);
-                        block.or_else(|| root_view(list, &mut self.memo, address, size))
+                        let upload = self
+                            .upload_blocks
+                            .iter()
+                            .find(|b| b.start <= address && address - b.start < b.len)
+                            .map(|b| (b.start, b.len));
+                        let upload = upload.and_then(|(start, len)| {
+                            self.upload_view(list, address)
+                                .map(|(_, _, gpu, _)| (gpu, start + len - address))
+                        });
+                        root_cbv_padded(list, &mut self.memo, address, u64::from(size), need, upload)
                     }
                     _ => {
                         once!(
@@ -3746,10 +3835,10 @@ impl State {
                         None
                     }
                 };
-                let Some(gpu) = gpu.or_else(crate::shadow::zeros) else {
+                let Some(gpu) = gpu.or_else(|| zero_cbv(list, need)) else {
                     continue;
                 };
-                // SAFETY: an open list; the address is in live memory (or the zero page).
+                // SAFETY: an open list; the address is in live memory with `need` readable bytes.
                 unsafe { self.sent.set(list, compute, param, Arg::Cbv, gpu) };
             }
             for &(slot, param) in &stage.root_uavs {
