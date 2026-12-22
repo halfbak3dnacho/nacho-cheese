@@ -64,7 +64,9 @@
 //! Settles and the title's fence waits order the queues on the CPU: what
 //! they wait for has run.
 
-use windows::Win32::Graphics::Direct3D12::{D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_DIRECT};
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_COMPUTE, D3D12_COMMAND_LIST_TYPE_DIRECT,
+};
 
 /// The host queue of the title's graphics queue, of the layer's own sends,
 /// presents and synchronous submissions.
@@ -72,14 +74,54 @@ pub(crate) const GRAPHICS: usize = 0;
 /// The host queue of the title's compute queues.
 pub(crate) const COMPUTE: usize = 1;
 
-/// The type of host queue [`COMPUTE`]. A second direct queue takes the
-/// host lists as they are made (all direct) and every resource state the
-/// layer moves textures to. A compute queue (`D3D12_COMMAND_LIST_TYPE_COMPUTE`)
-/// would need the compute queues' host lists and their preludes made of
-/// that type, and no move to or from a state of the graphics stages
-/// (targets, depth, pixel-shader reads) on them. The waits between the
-/// queues are fence waits, which a compute queue takes as they are.
-pub(crate) const COMPUTE_TYPE: D3D12_COMMAND_LIST_TYPE = D3D12_COMMAND_LIST_TYPE_DIRECT;
+/// The type of host queue [`COMPUTE`]. A second direct queue takes the host
+/// lists as they are made (all direct) and every resource state the layer
+/// moves textures to. With [`async_compute`] on, a true compute queue
+/// (`D3D12_COMMAND_LIST_TYPE_COMPUTE`) whose lists are made of that type
+/// ([`allocator_kind`]) and whose barriers are made valid for it
+/// (`crate::barriers`).
+pub(crate) fn compute_type() -> D3D12_COMMAND_LIST_TYPE {
+    if async_compute() {
+        D3D12_COMMAND_LIST_TYPE_COMPUTE
+    } else {
+        D3D12_COMMAND_LIST_TYPE_DIRECT
+    }
+}
+
+/// `LARP_ASYNC_COMPUTE=1`: run the title's compute queues on a true D3D12
+/// `D3D12_COMMAND_LIST_TYPE_COMPUTE` queue (with compute-typed allocators
+/// and lists, and compute barriers made valid for it), so compute work can
+/// overlap graphics work on the card. Off unless set to 1/on/true; also off
+/// with `LARP_ONE_QUEUE=1` and in a timing run (`LARP_GPU_TIMING`, which
+/// runs submissions on the graphics queue and waits for them).
+pub(crate) fn async_compute() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !one() && !timing_on() && parse_async_compute(std::env::var("LARP_ASYNC_COMPUTE").ok().as_deref());
+        if on {
+            tracing::info!("host queues: true async compute queue enabled (LARP_ASYNC_COMPUTE=1)");
+        }
+        on
+    })
+}
+
+fn parse_async_compute(value: Option<&str>) -> bool {
+    value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+}
+
+fn timing_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::on("LARP_GPU_TIMING"))
+}
+
+/// The `crate::allocators` kind for a list submitted to `compute_queue`.
+pub(crate) fn allocator_kind(compute_queue: bool) -> usize {
+    if compute_queue && async_compute() {
+        crate::allocators::COMPUTE
+    } else {
+        crate::allocators::DIRECT
+    }
+}
 
 /// The title's queue kind (`D3D12_COMMAND_LIST_TYPE`: 2 compute) as the
 /// host queue its submissions run on.
@@ -457,7 +499,7 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_one_queue;
+    use super::{parse_async_compute, parse_one_queue};
 
     #[test]
     fn one_queue_flag_trims_environment_whitespace() {
@@ -466,5 +508,18 @@ mod tests {
         assert!(!parse_one_queue(None));
         assert!(!parse_one_queue(Some("0 ")));
         assert!(!parse_one_queue(Some("true")));
+    }
+
+    #[test]
+    fn async_compute_flag_is_opt_in() {
+        assert!(parse_async_compute(Some("1")));
+        assert!(parse_async_compute(Some(" on \r\n")));
+        assert!(parse_async_compute(Some("TRUE")));
+        assert!(!parse_async_compute(None));
+        assert!(!parse_async_compute(Some("")));
+        assert!(!parse_async_compute(Some("0")));
+        assert!(!parse_async_compute(Some("off")));
+        assert!(!parse_async_compute(Some("false")));
+        assert!(!parse_async_compute(Some("yes")));
     }
 }
