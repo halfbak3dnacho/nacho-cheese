@@ -384,18 +384,30 @@ mod gpu {
         body.push(vop1(0x001, 0, sgpr(17)));
         let _lowering = enter_lowering(Lowering::default());
         let base = super::super::PROMOTED_CBV_BASE;
+        let promoted_ud = std::cell::RefCell::new(Vec::new());
         with_promoted_cbvs(true, || {
             build_cs_with_table_entry(&body, false, Some((8, ResourceType::Cbv)), |lowered| {
                 assert_eq!(lowered.promoted_cbvs, vec![(base, 1, 1, 16)]);
                 assert!(lowered.root_cbvs.contains(&base));
+                *promoted_ud.borrow_mut() = lowered.user_data.clone();
             });
         });
+        let plain_ud = std::cell::RefCell::new(Vec::new());
         with_promoted_cbvs(false, || {
             build_cs_with_table_entry(&body, false, Some((8, ResourceType::Cbv)), |lowered| {
                 assert!(lowered.promoted_cbvs.is_empty());
                 assert!(!lowered.root_cbvs.contains(&base));
+                *plain_ud.borrow_mut() = lowered.user_data.clone();
             });
         });
+        // Promotion takes the table descriptor read out of the translation, but the table root
+        // parameter's user-data dword stays in the interface, as with promotion off: a replacement
+        // of the program (shader_replace) still reads the table's heap address from it.
+        assert_eq!(
+            promoted_ud.into_inner(),
+            plain_ud.into_inner(),
+            "the promoted translation keeps the promoted table's user-data dword"
+        );
         // A read at a register offset (`soffset` s0, no immediate): stays on the table path, as a
         // root CBV read has no bounds check.
         let mut dynamic = s_load_dwordx4(12, 4).to_vec();

@@ -9022,6 +9022,7 @@ impl<'a> Lower<'a> {
         // ([`Self::table_constants`]).
         let h = if let Some(b_reg) = self.promoted_cbv_reg(src).filter(|_| constant.is_some()) {
             self.note_constants(src, constant.map(|base| base.saturating_add(4 * count)));
+            self.keep_table_user_read(src);
             self.s.root_cbv_handle(b_reg)
         } else if let Some((h, at)) = self.table_constants(src)? {
             self.note_constants(src, constant.map(|base| base.saturating_add(4 * count)));
@@ -10364,6 +10365,24 @@ impl<'a> Lower<'a> {
             .enumerate()
             .map(|(idx, (place, _))| (place, super::shader::PROMOTED_CBV_BASE + idx as u8))
             .collect()
+    }
+
+    /// Keeps the user-data read the table path makes for the descriptor load `src` names
+    /// (`heap_index`: the load's base SGPR, the table root parameter's heap address): a promoted
+    /// CBV read takes the place of that table read, so without this the table's user-data dword
+    /// would drop out of [`super::HostShader::user_data`] and the host would fill it with zero. A
+    /// hand-written replacement (`shader_replace`) keeps reading it from the translation's
+    /// interface (VODKA v0.8.1's a1bf269d5b19f025 reads table 0's at b0 dword 4), so the read is
+    /// recorded as with promotion off, filled with the title's table address.
+    fn keep_table_user_read(&mut self, src: &Source) {
+        let Source::Loaded { load, .. } = src else { return };
+        let li: &Inst = &self.x.p.blocks[load.0].insts[load.1];
+        let Fields::Smem { base, .. } = &li.fields else { return };
+        let Operand::Scalar { code, .. } = *base else { return };
+        let Some(value) = li.read(Reg::S(code)) else { return };
+        // As `heap_index` does through `i32_of(base)`: `get` reaches the user read guarded by
+        // `params` even when the base is a copied or derived value.
+        let _ = self.get(value);
     }
 
     /// The table places (root parameter, entry) every use of which in the
