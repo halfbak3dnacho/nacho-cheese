@@ -41,8 +41,9 @@ This fork includes:
   `options.ini` ships `frame_rate = auto`, `stream_budget = auto` (resolved once on Play) and
   `tier = auto|high|standard|custom` overrides the tier (`custom` leaves your own `user.env`
   resolution/upscaler keys untouched); see `launcher/README.md`.
-Not yet included: the adjacent texture transition-runs change is kept on its own branch pending
-its 9060 ON/OFF A/B and debug-layer validation.
+Branch `perf/next` (after v1.0.0) includes the adjacent texture transition-runs join (`9ede21aa`,
+adapted from Whiskey/VODKA): default on, kill switch `LARP_TRANSITION_RUNS=0`, pending its
+9060 XT ON/OFF A/B and debug-layer validation before the next release.
 
 ## Launch
 

@@ -28,6 +28,8 @@ records them for licence compliance and provenance.
 - Existing base-branch work: AMD pipeline fill lane / unasked blob-only skip (#3349 + #5242),
   RT counter gates, RayQuery flags, fence hook (opt-in), `LARP_HITCH_MS`, commit/physical memory
   throttle, and Fat LTO/codegen-units=1 profile.
+- Transition-run barrier joins (Whiskey v0.1.1, adapted via VODKA v0.7.2/0.7.3; merged at
+  `9ede21aa` on `perf/next`, default on with kill switch `LARP_TRANSITION_RUNS=0`, 9060 A/B pending).
 - VODKA v0.8.1 replacement compute shaders `0908c3a85098c08c`, `6f225b641c5b0708` (with
   `water_transmission.hlsli`), `a25ed0e3d4d521ba`, `b1317a69b11072be` and `eae3498e6553afa8`
   (GPL-3.0-or-later; the HLSL files state their upstream lineage).
