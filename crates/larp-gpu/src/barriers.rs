@@ -1218,9 +1218,122 @@ fn sanitize_compute_texture(b: &Texture) -> Texture {
     Texture { sync: [sb, sa], access: [ab, aa], layout: [lb, la], ..*b }
 }
 
+/// Whether `LARP_TRANSITION_RUNS`'s value leaves adjacent texture transitions
+/// in one `Barrier` call joined into rectangular runs (default on; `0`,
+/// `off`, `false` or `no` disables, any other value or none leaves it on).
+fn transition_runs_enabled(value: Option<&str>) -> bool {
+    !value
+        .map(|v| v.trim().to_ascii_lowercase())
+        .is_some_and(|v| matches!(v.as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// [`transition_runs_enabled`] for the environment, read once. A runtime knob:
+/// it does not change any pipeline blob (`RUNTIME_ONLY` in the manifest).
+fn transition_runs_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = transition_runs_enabled(std::env::var("LARP_TRANSITION_RUNS").ok().as_deref());
+        tracing::info!(
+            "adjacent texture transitions in one Barrier call: {} (LARP_TRANSITION_RUNS)",
+            if on { "joined into runs" } else { "left separate" }
+        );
+        on
+    })
+}
+
+// Adapted from Whiskey v0.1.1 via VODKA v0.7.2/0.7.3: join consecutive
+// rectangles along just one axis. Never cross a command, change a scope,
+// flags, undefined layout or NO_ACCESS, turn a flat index into a range or
+// combine even partially overlapping subresources. Flat indices (including
+// WHOLE) need the resource shape and are never interpreted as ranges.
+fn adjacent_transition(a: &Texture, b: &Texture) -> Option<Texture> {
+    if a.resource != b.resource
+        || a.sync != b.sync
+        || a.layout != b.layout
+        || a.access != b.access
+        || a.flags != 0
+        || b.flags != 0
+        || a.layout.contains(&LAYOUT_UNDEFINED)
+        || a.access.contains(&ACCESS_NO_ACCESS)
+        || a.sync.iter().any(|sync| sync & 0x8000_0000 != 0)
+        || a.sub[4..] != b.sub[4..]
+        || a.sub[5] == 0
+    {
+        return None;
+    }
+    let mut joined = *a;
+    let mut extended = false;
+    for i in [0, 2] {
+        let (x, n, y, m) = (a.sub[i], a.sub[i + 1], b.sub[i], b.sub[i + 1]);
+        if n == 0 || m == 0 {
+            return None;
+        }
+        if (x, n) == (y, m) {
+            continue;
+        }
+        if extended || x.checked_add(n)? != y {
+            return None;
+        }
+        y.checked_add(m)?;
+        joined.sub[i + 1] = n.checked_add(m)?;
+        extended = true;
+    }
+    extended.then_some(joined)
+}
+
+fn transition_runs_with(textures: &[Texture], enabled: bool) -> std::borrow::Cow<'_, [Texture]> {
+    use std::borrow::Cow;
+    if textures.len() < 2 || !enabled {
+        return Cow::Borrowed(textures);
+    }
+    let Some(start) = textures
+        .windows(2)
+        .position(|w| adjacent_transition(&w[0], &w[1]).is_some())
+    else {
+        return Cow::Borrowed(textures);
+    };
+    let mut runs = Vec::with_capacity(textures.len());
+    runs.extend_from_slice(&textures[..=start]);
+    for &t in &textures[start + 1..] {
+        let mut next = t;
+        while let Some(joined) = runs.last().and_then(|tail| adjacent_transition(tail, &next)) {
+            runs.pop();
+            next = joined;
+        }
+        runs.push(next);
+    }
+    #[cfg(feature = "diagnostics")]
+    stats::add(stats::TRANSITION_RUNS_JOINED, (textures.len() - runs.len()) as u64);
+    Cow::Owned(runs)
+}
+
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
+    record_with(
+        |groups| {
+            // SAFETY: an open list; `Global` has `D3D12_GLOBAL_BARRIER`'s layout
+            // and `Texture` `D3D12_TEXTURE_BARRIER`'s, the barriers outlive the
+            // call, and the textures they borrow are held by the caller.
+            unsafe { list7.Barrier(groups) };
+        },
+        globals,
+        textures,
+        transition_runs_on(),
+    );
+}
+
+/// [`record`]'s grouping, with the barrier call and the knob's value given:
+/// adjacent textures joined into runs when `enabled`, and a group of each
+/// kind of barrier there is (none when both are empty).
+fn record_with(
+    barrier: impl FnOnce(&[D3D12_BARRIER_GROUP]),
+    globals: &[Global],
+    textures: &[Texture],
+    enabled: bool,
+) {
+    let runs = transition_runs_with(textures, enabled);
+    let textures = runs.as_ref();
     let mut groups = [D3D12_BARRIER_GROUP::default(), D3D12_BARRIER_GROUP::default()];
     let mut count = 0;
     if !globals.is_empty() {
@@ -1239,10 +1352,7 @@ fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Te
         };
         count += 1;
     }
-    // SAFETY: an open list; `Global` has `D3D12_GLOBAL_BARRIER`'s layout
-    // and `Texture` `D3D12_TEXTURE_BARRIER`'s, the barriers outlive the
-    // call, and the textures they borrow are held by the caller.
-    unsafe { list7.Barrier(&groups[..count]) };
+    barrier(&groups[..count]);
 }
 
 /// A title call `(count, groups)` on `list`: read, and recorded as one
@@ -1672,7 +1782,8 @@ pub(crate) mod stats {
     pub(crate) const TWINS_OUT: usize = 32;
     pub(crate) const TWINS_NOT: usize = 33;
     pub(crate) const COALESCED: usize = 34;
-    const COUNTERS: usize = 35;
+    pub(crate) const TRANSITION_RUNS_JOINED: usize = 35;
+    const COUNTERS: usize = 36;
 
     static COUNT: [AtomicU64; COUNTERS] = [const { AtomicU64::new(0) }; COUNTERS];
     /// Entries by their four values (all read, kept or not).
@@ -1754,6 +1865,11 @@ pub(crate) mod stats {
             c[UNKNOWN_VALUES],
             others as f64 / frames,
             objects.len().saturating_sub(1),
+        );
+        tracing::debug!(
+            "  adjacent texture transitions joined into rectangular runs per frame: {:.1} texture entries merged away \
+             (LARP_TRANSITION_RUNS)",
+            c[TRANSITION_RUNS_JOINED],
         );
         tracing::debug!(
             "  the layer's own on title textures per frame: {:.1} subresource ranges taken to a copy layout and back at \
@@ -1980,6 +2096,217 @@ mod tests {
             side(LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_NONE, false),
             (LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_NONE),
         );
+    }
+
+    fn transition(mip: u32, slice: u32) -> Texture {
+        Texture {
+            sync: [SYNC_COMPUTE_SHADING; 2],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+            layout: [20, 21],
+            resource: std::ptr::null_mut(),
+            sub: [mip, 1, slice, 1, 0, 1],
+            flags: 0,
+        }
+    }
+
+    #[test]
+    fn transition_runs_join_only_complete_mip_and_slice_rectangles() {
+        let input = [
+            transition(1, 2),
+            transition(2, 2),
+            transition(1, 3),
+            transition(2, 3),
+            transition(1, 4),
+        ];
+        let off = transition_runs_with(&input, false);
+        assert_eq!(off.as_ptr(), input.as_ptr());
+        let runs = transition_runs_with(&input, true);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].sub, [1, 2, 2, 2, 0, 1]);
+        assert_eq!(runs[1].sub, input[4].sub);
+        let slices = [transition(2, 3), transition(2, 4), transition(2, 5)];
+        let joined = transition_runs_with(&slices, true);
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0].sub, [2, 1, 3, 3, 0, 1]);
+    }
+
+    #[test]
+    fn transition_runs_never_bridge_gaps_scopes_or_ambiguous_ranges() {
+        let first = transition(0, 0);
+        let next = transition(1, 0);
+        for other in [
+            first,
+            transition(2, 0),
+            transition(1, 1),
+            Texture {
+                layout: [20, 22],
+                ..next
+            },
+            Texture {
+                access: [ACCESS_COMMON; 2],
+                ..next
+            },
+            Texture {
+                sync: [SYNC_ALL; 2],
+                ..next
+            },
+            Texture {
+                resource: std::ptr::dangling_mut(),
+                ..next
+            },
+            Texture {
+                flags: 1,
+                ..next
+            },
+            Texture {
+                sub: WHOLE,
+                ..next
+            },
+            Texture {
+                sub: [1, 0, 0, 0, 0, 0],
+                ..next
+            },
+            Texture {
+                sub: [1, 1, 0, 1, 1, 1],
+                ..next
+            },
+            Texture {
+                sub: [1, u32::MAX, 0, 1, 0, 1],
+                ..next
+            },
+        ] {
+            let input = [first, other];
+            let unchanged = transition_runs_with(&input, true);
+            assert_eq!(unchanged.as_ptr(), input.as_ptr());
+        }
+        let split = [first, next].map(|t| Texture {
+            sync: [SYNC_COMPUTE_SHADING, 0x8000_0000],
+            ..t
+        });
+        assert_eq!(transition_runs_with(&split, true).len(), 2);
+        // Ordering boundaries stay separate even when both entries match:
+        // undefined layout, NO_ACCESS and a differing plane range.
+        let undefined = [first, next].map(|t| Texture {
+            layout: [LAYOUT_UNDEFINED; 2],
+            ..t
+        });
+        assert_eq!(transition_runs_with(&undefined, true).len(), 2);
+        let no_access = [first, next].map(|t| Texture {
+            access: [ACCESS_NO_ACCESS; 2],
+            ..t
+        });
+        assert_eq!(transition_runs_with(&no_access, true).len(), 2);
+        let planes = [
+            first,
+            Texture {
+                sub: [1, 1, 0, 1, 0, 2],
+                ..next
+            },
+        ];
+        let unchanged = transition_runs_with(&planes, true);
+        assert_eq!(unchanged.as_ptr(), planes.as_ptr());
+    }
+
+    #[test]
+    fn transition_runs_switch_parsing() {
+        for value in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("1"),
+            Some("on"),
+            Some("true"),
+            Some("yes"),
+            Some("garbage"),
+        ] {
+            assert!(transition_runs_enabled(value), "{value:?}");
+        }
+        for value in [
+            Some("0"),
+            Some("off"),
+            Some("false"),
+            Some("no"),
+            Some(" OFF "),
+            Some("False"),
+            Some("NO"),
+        ] {
+            assert!(!transition_runs_enabled(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn transition_runs_join_later_planes_and_never_reverse_or_zero_plane_counts() {
+        let plane = |mip: u32| Texture {
+            sub: [mip, 1, 0, 1, 1, 2],
+            ..transition(mip, 0)
+        };
+        let planes = [plane(1), plane(2)];
+        let joined = transition_runs_with(&planes, true);
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0].sub, [1, 2, 0, 1, 1, 2]);
+
+        let reversed = [transition(1, 0), transition(0, 0)];
+        let unchanged = transition_runs_with(&reversed, true);
+        assert_eq!(unchanged.as_ptr(), reversed.as_ptr());
+
+        let zero_planes = [
+            Texture {
+                sub: [0, 1, 0, 1, 0, 0],
+                ..transition(0, 0)
+            },
+            Texture {
+                sub: [1, 1, 0, 1, 0, 0],
+                ..transition(1, 0)
+            },
+        ];
+        let unchanged = transition_runs_with(&zero_planes, true);
+        assert_eq!(unchanged.as_ptr(), zero_planes.as_ptr());
+    }
+
+    #[test]
+    fn record_joins_plane_runs_into_one_texture_group() {
+        let input = [
+            Texture {
+                sub: [1, 1, 0, 1, 1, 2],
+                ..transition(1, 0)
+            },
+            Texture {
+                sub: [2, 1, 0, 1, 1, 2],
+                ..transition(2, 0)
+            },
+        ];
+        let capture = |enabled: bool| {
+            let mut seen: Vec<Vec<Texture>> = Vec::new();
+            record_with(
+                |groups| {
+                    for group in groups {
+                        assert_eq!(group.Type, D3D12_BARRIER_TYPE_TEXTURE);
+                        // SAFETY: the group's type says the union holds
+                        // `pTextureBarriers`, whose pointer and count describe
+                        // the texture barriers `record_with` holds for this call.
+                        let textures = unsafe {
+                            let pointer = group.Anonymous.pTextureBarriers;
+                            assert!(!pointer.is_null());
+                            std::slice::from_raw_parts(pointer.cast::<Texture>(), group.NumBarriers as usize)
+                        };
+                        seen.push(textures.to_vec());
+                    }
+                },
+                &[],
+                &input,
+                enabled,
+            );
+            seen
+        };
+        let on = capture(true);
+        assert_eq!(on.len(), 1);
+        assert_eq!(on[0].len(), 1);
+        assert_eq!(on[0][0].sub, [1, 2, 0, 1, 1, 2]);
+        let off = capture(false);
+        assert_eq!(off.len(), 1);
+        assert_eq!(off[0].len(), 2);
+        assert_eq!(off[0][0].sub, input[0].sub);
+        assert_eq!(off[0][1].sub, input[1].sub);
     }
 
     #[test]
