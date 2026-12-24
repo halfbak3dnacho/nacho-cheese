@@ -5,9 +5,11 @@ source fork for running your own Xbox Series title files on Windows, tuned for a
 16 GB (RDNA 4)** with ray tracing kept on. It is the high-tier sibling of the
 [`nacho` low-tier build](https://github.com/halfbak3dnacho/nacho) (RDNA 1 / LumeGX 1.0.8).
 
-> **Pre-release / test source.** The latest offline fixes have passed unit/review checks and a
-> release build, but the newest integration has not been hardware-tested in-game yet. No
-> performance claim is made. Keep the official/previous build as fallback.
+> **v1.0.0 release (2026-12-23).** First stable release of the Nacho Cheese high-tier build:
+> in-game tested on RX 9060 XT 16 GB (Windows 11) - launches, F10 Sol settings menu (new look
+> default), F9 performance card, shader replacements accepted. Download the package from the
+> [nacho-cheese-v1.0.0 release](https://github.com/halfbak3dnacho/nacho-cheese/releases/tag/nacho-cheese-v1.0.0);
+> this repository is the matching source. No performance claim is made.
 
 This repository contains **no game files, game assets, or ISOs**. You supply your own copy of
 the game. Not affiliated with Rockstar Games or Take-Two Interactive.
@@ -31,13 +33,14 @@ This fork includes:
 - Nacho Sol theme for the F10 settings menu and F9 performance overlay (charred night, warm
   cream, queso gold, salsa red and jalapeño green), plus the `launcher/` source for the
   Sol-themed `Play Nacho Cheese.exe` launcher and chip icon (`MakeIcon.cs`).
-- Launcher graphics tiers: on Play, `Play Nacho Cheese.exe` auto-detects the GPU and applies
-  **High** (4K output, FSR Performance 0.5 → 1920×1088 internal; RX 9070/7900 family and
-  RTX 4070 Ti/4080/4090, RTX 5070/5080/5090) or **Standard** (1440p output, 1080p source via FSR
-  0.75; RX 9060 XT and everything else, including laptop/integrated GPUs). `tier = auto|high|
-  standard|custom` in `options.ini` overrides the detection and `custom` leaves your own
-  `user.env` resolution/upscaler keys untouched; see `launcher/README.md`.
-
+- Launcher auto profile: on Play, `Play Nacho Cheese.exe` detects the GPU and VRAM and applies
+  **High** (3840x2160, FSR 0.5; RX 9070/7900 family, RTX 4070 Ti/4080/4090, RTX 5070/5080/5090),
+  **Standard desktop 10 GiB+** (2560x1440, FSR 0.75; e.g. RX 9060 XT 16 GB) or the **low**
+  profile (2048x1152, FSR 0.75; under 10 GiB VRAM, laptop/mobile, integrated or unknown GPU),
+  with 60 fps / 6236 MB budget for the first two and 30 fps / automatic budget for the low one.
+  `options.ini` ships `frame_rate = auto`, `stream_budget = auto` (resolved once on Play) and
+  `tier = auto|high|standard|custom` overrides the tier (`custom` leaves your own `user.env`
+  resolution/upscaler keys untouched); see `launcher/README.md`.
 Not yet included: the adjacent texture transition-runs change is kept on its own branch pending
 its 9060 ON/OFF A/B and debug-layer validation.
 

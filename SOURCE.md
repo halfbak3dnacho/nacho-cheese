@@ -49,6 +49,20 @@ On top of base `6a25ea8c`:
 - Not included here yet: `perf/transition-runs` (`788f1494`, adjacent texture transition runs),
   kept separate pending its RX 9060 XT ON/OFF A/B and debug-layer validation.
 
+## v1.0.0 release (2026-12-23)
+
+- Tag `nacho-cheese-v1.0.0` (main): release source tree = integration work on
+  `integration/9060-ports-20261220` through `dfd8e277` (F10 Sol look with new-look default,
+  F9 painted performance card, VODKA AMD plain-branch pass, 5 extra replacement shaders,
+  promote-CBV fixes, opt-in async compute `LARP_ASYNC_COMPUTE=1`) plus the auto-profile release
+  changes (`aa58016f`): neutral `larp launch` defaults (`frame_rate = auto`,
+  `stream_budget = auto`), new `2048x1152` output preset, and launcher auto-detection
+  (`987e82f4`). Built binaries: `bin/larp.exe` 18,224,640 bytes SHA-256
+  `5F43282CA441417D8CBDC5295704635DBBCC0B0A6D1A602184DD5F92A8CDA822`; `Play Nacho Cheese.exe`
+  90,112 bytes SHA-256 `36AD53848342120039AB5381CAF9156E327C48A5C3557D3579C4AE489821571F`.
+- Release assets: `nacho-cheese-v1.0.0.zip`, `nacho-cheese-v1.0.0.sha256.txt`,
+  `nacho-cheese-v1.0.0-source.zip` (git archive of the tag).
+
 ## Source availability
 
 Full corresponding source for this GPL-3.0-or-later build is the tree in this repository
