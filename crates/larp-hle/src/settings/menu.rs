@@ -296,15 +296,6 @@ fn special(o: usize) -> bool {
     o >= RECOMMEND_ROW
 }
 
-/// Where `pick` stands in an option's picks: the default first.
-pub(super) fn index(pick: Pick) -> usize {
-    pick.map_or(0, |i| i + 1)
-}
-
-pub(super) fn pick(index: usize) -> Pick {
-    index.checked_sub(1)
-}
-
 /// Whether the menu is shown (the map's mouse stays out of the way while it is).
 pub fn is_open() -> bool {
     super::menu_open()
@@ -638,14 +629,15 @@ fn act_on(s: &mut State, act: u32) {
         return;
     }
     if let Some(e) = s.menu.edit.filter(|_| !special(o)) {
-        let n = s.opts[o].def.choices.len() + 1;
+        let n = s.opts[o].pick_count();
         if act & (UP | LEFT) != 0 {
             s.menu.edit = Some((e + n - 1) % n);
         } else if act & (DOWN | RIGHT) != 0 {
             s.menu.edit = Some((e + 1) % n);
         } else if act & CONFIRM != 0 {
             s.menu.edit = None;
-            change(s, o, pick(e));
+            let to = s.opts[o].pick_at(e);
+            change(s, o, to);
         } else if act & BACK != 0 {
             s.menu.edit = None;
         }
@@ -664,7 +656,7 @@ fn act_on(s: &mut State, act: u32) {
             Some(var) => {
                 s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var]));
             }
-            None => s.menu.edit = Some(index(s.opts[o].wanted)),
+            None => s.menu.edit = Some(s.opts[o].pick_index(s.opts[o].wanted)),
         }
     } else if act & BACK != 0 {
         close(s);
@@ -1351,7 +1343,7 @@ fn show_classic(s: &State) {
             (None, Some(e)) => {
                 spans.push(span(
                     VALUE_AT,
-                    format!("< {} >", opt.display_text(pick(e))),
+                    format!("< {} >", opt.display_text(opt.pick_at(e))),
                     Tone::Value,
                 ));
                 let (w, t) = when_text(opt.when(s.live));
