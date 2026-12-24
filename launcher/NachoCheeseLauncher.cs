@@ -790,8 +790,8 @@ internal sealed class LauncherForm : Form
     string _pressed = "";
     string _statusOverride = "";
     int _statusKindOverride = -1;
-    string _frameRate = "60";
-    string _streamBudget = "6236";
+    string _frameRate = "auto";
+    string _streamBudget = "auto";
     string _fsrFg = "default";
     string _controlsPreset = "xbox";
     string _controlsDetail = "Xbox pad";
@@ -848,9 +848,9 @@ internal sealed class LauncherForm : Form
 
     void LoadOptions()
     {
-        _frameRate = Program.ReadOption(_root, "frame_rate", "60");
-        if (_frameRate != "30" && _frameRate != "40" && _frameRate != "60") _frameRate = "60";
-        _streamBudget = Program.ReadOption(_root, "stream_budget", "6236");
+        _frameRate = Program.ReadOption(_root, "frame_rate", "auto");
+        if (_frameRate != "auto" && _frameRate != "30" && _frameRate != "40" && _frameRate != "60") _frameRate = "auto";
+        _streamBudget = Program.ReadOption(_root, "stream_budget", "auto");
         _fsrFg = Program.ReadOption(_root, "fsr_fg_version", "default");
         string controls = Program.ReadEffectiveEnv(_root, "LARP_CONTROLS", "pad").ToLowerInvariant();
         string prompts = Program.ReadEffectiveEnv(_root, "LARP_PROMPTS", "xbox").ToLowerInvariant();
@@ -884,8 +884,14 @@ internal sealed class LauncherForm : Form
         return "Xbox pad";
     }
 
+    string FrameRateLabel()
+    {
+        return _frameRate == "auto" ? "auto (detected)" : _frameRate + " fps";
+    }
+
     string BudgetLabel()
     {
+        if (_streamBudget == "auto") return "auto (detected)";
         return _streamBudget == "default" ? "default (auto)" : _streamBudget + " MB";
     }
 
@@ -1092,11 +1098,11 @@ internal sealed class LauncherForm : Form
         s.Theme = _theme;
         s.Rows.Add(new ProfileRow("GPU / TIER", GpuTierLabel(), 0));
         s.Rows.Add(new ProfileRow("CONSOLE / RT", "Series X default \u00b7 RT on", 0));
-        s.Rows.Add(new ProfileRow("FRAME RATE", _frameRate + " fps", 0));
+        s.Rows.Add(new ProfileRow("FRAME RATE", FrameRateLabel(), 0));
         s.Rows.Add(new ProfileRow("STREAM BUDGET", BudgetLabel(), 0));
         s.Rows.Add(new ProfileRow("CONTROLS / PROMPTS", ControlsLabel(), 0));
         s.Rows.Add(new ProfileRow("DIAGNOSTICS", "opt-in \u00b7 user.env", 2));
-        s.Options.Add(new OptionItem("frame_rate", "FRAME RATE", _frameRate + " fps"));
+        s.Options.Add(new OptionItem("frame_rate", "FRAME RATE", FrameRateLabel()));
         s.Options.Add(new OptionItem("stream_budget", "STREAM BUDGET", BudgetLabel()));
         s.Options.Add(new OptionItem("controls", "CONTROLS / PROMPTS", ControlsLabel()));
         s.Options.Add(new OptionItem("fsr", "FSR FRAME GENERATION", _fsrFg == "default" ? "default" : _fsrFg));
@@ -1559,11 +1565,11 @@ internal static class Program
             if (st["LARP_RESOLUTION"] != "2560x1440" || st["LARP_UPSCALER_SCALE"] != "0.75") return 32;
             File.WriteAllText(Path.Combine(dir, "options.ini"), "tier = standard\r\n");
             string tierErr;
-            if (!ApplyTier(dir, StandardTier, out tierErr)) return 33;
+            if (!ApplyTier(dir, StandardTier, out tierErr, "AMD Radeon RX 9060 XT", 16L << 30)) return 33;
             string envText = File.ReadAllText(Path.Combine(dir, "user.env"));
             if (!envText.Contains("LARP_RESOLUTION=2560x1440") || !envText.Contains("LARP_UPSCALER_SCALE=0.75")) return 34;
             File.WriteAllText(Path.Combine(dir, "options.ini"), "tier = high\r\n");
-            if (!ApplyTier(dir, HighTier, out tierErr)) return 35;
+            if (!ApplyTier(dir, HighTier, out tierErr, "AMD Radeon RX 9070 XT", 16L << 30)) return 35;
             envText = File.ReadAllText(Path.Combine(dir, "user.env"));
             if (!envText.Contains("LARP_RESOLUTION=3840x2160") || !envText.Contains("LARP_UPSCALER_SCALE=0.5")) return 36;
             if (TierForGpu("AMD Radeon RX 7900M") != StandardTier) return 37;
@@ -1571,9 +1577,18 @@ internal static class Program
             File.WriteAllText(Path.Combine(dir, "options.ini"), "tier = custom\r\n");
             if (ResolveTier(dir, "AMD Radeon RX 9070 XT") != CustomTier) return 39;
             envText = File.ReadAllText(Path.Combine(dir, "user.env"));
-            if (!ApplyTier(dir, CustomTier, out tierErr)) return 40;
+            if (!ApplyTier(dir, CustomTier, out tierErr, "AMD Radeon RX 9070 XT", 16L << 30)) return 40;
             if (File.ReadAllText(Path.Combine(dir, "user.env")) != envText) return 41;
             if (TierForGpu("Some Future GPU") != StandardTier) return 42;
+            File.WriteAllText(Path.Combine(dir, "options.ini"), "tier = auto\r\nframe_rate = auto\r\nstream_budget = auto\r\n");
+            if (!ApplyTier(dir, StandardTier, out tierErr, "NVIDIA GeForce RTX 4060", 8L << 30)) return 43;
+            string lowEnv = File.ReadAllText(Path.Combine(dir, "user.env"));
+            if (!lowEnv.Contains("LARP_RESOLUTION=2048x1152") || !lowEnv.Contains("LARP_UPSCALER_SCALE=0.75")) return 44;
+            string lowOpt = File.ReadAllText(Path.Combine(dir, "options.ini"));
+            if (!lowOpt.Contains("frame_rate = 30") || !lowOpt.Contains("stream_budget = default")) return 45;
+            if (IsDesktopClassGpu("AMD Radeon(TM) Graphics")) return 46;
+            if (IsDesktopClassGpu("NVIDIA GeForce RTX 5070 Ti Laptop GPU")) return 47;
+            if (!IsDesktopClassGpu("AMD Radeon RX 9060 XT")) return 48;
             return 0;
         }
         catch { return 99; }
@@ -1962,15 +1977,104 @@ internal static class Program
         return env;
     }
 
-    internal static bool ApplyTier(string root, string tier, out string error)
+    internal static bool IsDesktopClassGpu(string name)
+    {
+        string n = (name ?? "").Trim().ToLowerInvariant();
+        if (n.Length == 0 || n.Contains("not detected")) return false;
+        if (n.Contains("laptop") || n.Contains("mobile") || n.Contains("notebook") || n.Contains("max-q")) return false;
+        if (System.Text.RegularExpressions.Regex.IsMatch(n, @"\b(rx\s*)?\d{4}m\b")) return false;
+        if (n.Contains("intel")) return false;
+        if (n.Contains("graphics") && !n.Contains("rx ")) return false;
+        return n.Contains("rtx") || n.Contains("gtx") || n.Contains("rx ") || n.Contains("radeon pro") || n.Contains("quadro");
+    }
+
+    // Dedicated memory of the display adapters in bytes (qwMemorySize; WMI's
+    // AdapterRAM is 32-bit and caps at 4 GB). 0 when unknown.
+    internal static long GpuMemoryBytes()
+    {
+        try
+        {
+            using (Microsoft.Win32.RegistryKey cls = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"))
+            {
+                if (cls == null) return 0;
+                long best = 0;
+                foreach (string sub in cls.GetSubKeyNames())
+                {
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(sub, @"^\d{4}$")) continue;
+                    using (Microsoft.Win32.RegistryKey k = cls.OpenSubKey(sub))
+                    {
+                        if (k == null) continue;
+                        object v = k.GetValue("HardwareInformation.qwMemorySize");
+                        long bytes = 0;
+                        if (v is long) bytes = (long)v;
+                        else if (v is int) bytes = (long)(uint)(int)v;
+                        else if (v is byte[])
+                        {
+                            byte[] b = (byte[])v;
+                            if (b.Length >= 8) bytes = BitConverter.ToInt64(b, 0);
+                            else if (b.Length >= 4) bytes = BitConverter.ToUInt32(b, 0);
+                        }
+                        if (bytes > best) best = bytes;
+                    }
+                }
+                return best;
+            }
+        }
+        catch { return 0; }
+    }
+
+    internal static bool ProfileStrong(string tier, string gpu, long vramBytes)
+    {
+        if (tier == HighTier) return true;
+        return IsDesktopClassGpu(gpu) && vramBytes >= (10L * 1024 * 1024 * 1024);
+    }
+
+    // Resolution and FSR scale from what we know: High GPUs get 4K (FSR 0.5);
+    // desktop cards with 10 GiB+ get 1440p (0.75); everything else one between
+    // 1080p and 1440p: 2048x1152 (FSR 0.75, 1536x864 internal).
+    internal static Dictionary<string, string> ProfileEnv(string tier, string gpu, long vramBytes)
+    {
+        Dictionary<string, string> env = new Dictionary<string, string>();
+        env["LARP_UPSCALER"] = "fsr";
+        if (tier == HighTier)
+        {
+            env["LARP_RESOLUTION"] = "3840x2160";
+            env["LARP_UPSCALER_SCALE"] = "0.5";
+        }
+        else if (ProfileStrong(StandardTier, gpu, vramBytes))
+        {
+            env["LARP_RESOLUTION"] = "2560x1440";
+            env["LARP_UPSCALER_SCALE"] = "0.75";
+        }
+        else
+        {
+            env["LARP_RESOLUTION"] = "2048x1152";
+            env["LARP_UPSCALER_SCALE"] = "0.75";
+        }
+        return env;
+    }
+
+    internal static bool ApplyTier(string root, string tier, out string error, string gpu = null, long vramBytes = -1)
     {
         error = "";
+        if (gpu == null)
+        {
+            gpu = CachedGpu();
+            if (string.IsNullOrEmpty(gpu)) gpu = DetectGpu();
+        }
+        long vram = vramBytes >= 0 ? vramBytes : GpuMemoryBytes();
         // tier = custom leaves user.env's own resolution/upscaler keys alone.
-        if (tier != CustomTier && !WriteUserEnv(root, TierEnv(tier)))
+        if (tier != CustomTier && !WriteUserEnv(root, ProfileEnv(tier, gpu, vram)))
         {
             error = "The launcher could not write user.env in this package folder.\n\nMove the package to a writable folder and try again.";
             return false;
         }
+        // "auto" frame rate and stream budget: resolved once from the detected profile.
+        bool strong = ProfileStrong(tier, gpu, vram);
+        string fr = (ReadOption(root, "frame_rate", "auto") ?? "auto").Trim().ToLowerInvariant();
+        if (fr == "auto") WriteOption(root, "frame_rate", strong ? "60" : "30");
+        string sb = (ReadOption(root, "stream_budget", "auto") ?? "auto").Trim().ToLowerInvariant();
+        if (sb == "auto") WriteOption(root, "stream_budget", strong ? "6236" : "default");
         WriteOption(root, "applied_tier", tier);
         return true;
     }
