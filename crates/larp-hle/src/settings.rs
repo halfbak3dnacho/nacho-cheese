@@ -94,7 +94,67 @@ impl Opt {
         }
     }
 
+    /// The index of the choice that carries this option's default value, when
+    /// a choice does: the title's own value for a field of the title's, else
+    /// the layer's default the target names (by its text, or by a leading
+    /// number such as "0.0 EV" or "150 nits"). None when the default is no
+    /// choice (auto, "the display's own", DLSS-or-FSR, ...).
+    fn default_choice(&self) -> Option<usize> {
+        let choices = self.def.choices;
+        if let Some(v) = self.title
+            && let Some(i) = choices.iter().position(|c| (c.value - v).abs() < 1e-4)
+        {
+            return Some(i);
+        }
+        let ours = self.def.target.layer_default()?;
+        if let Some(i) = choices.iter().position(|c| c.text == ours) {
+            return Some(i);
+        }
+        // "0.0 EV" and "150 nits": the leading number names a choice's value.
+        let v = ours.split_whitespace().next()?.parse::<f64>().ok()?;
+        choices.iter().position(|c| (c.value - v).abs() < 1e-4)
+    }
+
+    /// How many entries the menu lists for the option: its choices, plus a
+    /// separate default entry only when no choice carries the default.
+    fn pick_count(&self) -> usize {
+        self.def.choices.len() + usize::from(self.default_choice().is_none())
+    }
+
+    /// Where a value stands in those entries.
+    fn pick_index(&self, pick: Pick) -> usize {
+        match (self.default_choice(), pick) {
+            (Some(d), None) => d,
+            (Some(_), Some(i)) => i,
+            (None, None) => 0,
+            (None, Some(i)) => i + 1,
+        }
+    }
+
+    /// The value a listed entry stands for. The choice that carries the
+    /// default is kept as the default (None), so the default mark stays on it.
+    fn pick_at(&self, index: usize) -> Pick {
+        match self.default_choice() {
+            Some(d) => (index != d).then_some(index),
+            None => index.checked_sub(1),
+        }
+    }
+
+    /// The value for one of the option's choices by choice index: the default
+    /// (None) when it is the choice that carries the default, else that choice.
+    fn choice_pick(&self, choice: usize) -> Pick {
+        match self.default_choice() {
+            Some(d) => (choice != d).then_some(choice),
+            None => Some(choice),
+        }
+    }
+
     fn text(&self, pick: Pick) -> String {
+        if let Some(d) = self.default_choice() {
+            let i = pick.unwrap_or(d);
+            let base = self.def.choices[i].text;
+            return if i == d { format!("{base} (default)") } else { base.to_owned() };
+        }
         match pick {
             Some(i) => self.def.choices[i].text.to_owned(),
             None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
@@ -107,6 +167,15 @@ impl Opt {
 
     /// Display text for the F10 overlay menu (localised, unlike [`Self::text`]).
     fn display_text(&self, pick: Pick) -> String {
+        if let Some(d) = self.default_choice() {
+            let i = pick.unwrap_or(d);
+            let base = display_choice(self.def.target, self.def.choices[i].text);
+            return if i == d {
+                format!("{base} ({})", larp_core::i18n::text("menu.value.default"))
+            } else {
+                base
+            };
+        }
         match pick {
             Some(i) => display_choice(self.def.target, self.def.choices[i].text),
             None if let Some(ours) = self.def.target.layer_default() => {
@@ -1948,7 +2017,7 @@ mod tests {
         assert_eq!(vol_special.number(5.0), "special");
         assert_eq!(vol_special.text(None), "title (special)");
         assert_eq!(ssro.number(4.0), "4");
-        assert_eq!(ssro.text(None), "title (4)");
+        assert_eq!(ssro.text(None), "4 (default)");
 
         // Custom (4) and Special (5) stay title-only, never accepted as user choices.
         assert_eq!(parse(vol_custom.def, "custom"), None);
@@ -1977,15 +2046,51 @@ mod tests {
         larp_core::i18n::set_language(Some("en"));
         assert_eq!(vol_custom.display_text(None), "title (custom)");
         assert_eq!(vol_special.display_text(None), "title (special)");
-        assert_eq!(shadow_med.display_text(None), "title (medium)");
-        assert_eq!(blur_on.display_text(None), "title (on)");
-        assert_eq!(ssro_four.display_text(None), "title (4)");
+        assert_eq!(shadow_med.display_text(None), "medium (default)");
+        assert_eq!(blur_on.display_text(None), "on (default)");
+        assert_eq!(ssro_four.display_text(None), "4 (default)");
 
         larp_core::i18n::set_language(Some("zh-CN"));
         assert_eq!(vol_custom.display_text(None), "游戏原值 (自定义)");
         assert_eq!(vol_special.display_text(None), "游戏原值 (特殊)");
-        assert_eq!(shadow_med.display_text(None), "游戏原值 (中)");
-        assert_eq!(blur_on.display_text(None), "游戏原值 (开)");
-        assert_eq!(ssro_four.display_text(None), "游戏原值 (4)");
+        assert_eq!(shadow_med.display_text(None), "中 (默认)");
+        assert_eq!(blur_on.display_text(None), "开 (默认)");
+        assert_eq!(ssro_four.display_text(None), "4 (默认)");
+    }
+
+    #[test]
+    fn a_default_that_is_one_of_the_choices_is_marked_there_not_listed_twice() {
+        let blur = opt_with_title("motion_blur", 1.0);
+        assert_eq!(blur.default_choice(), Some(1));
+        assert_eq!(blur.pick_count(), 2);
+        assert_eq!(blur.pick_index(None), 1);
+        assert_eq!(blur.pick_index(Some(0)), 0);
+        assert_eq!(blur.pick_at(1), None);
+        assert_eq!(blur.pick_at(0), Some(0));
+        assert_eq!(blur.choice_pick(1), None);
+        assert_eq!(blur.choice_pick(0), Some(0));
+
+        let own = |key: &str| Opt {
+            def: SETTINGS.iter().find(|s| s.key == key).expect("setting exists"),
+            wanted: None,
+            running: None,
+            queued: None,
+            title: None,
+            env: None,
+        };
+        let sharpening = own("upscaler_sharpening");
+        assert_eq!(sharpening.default_choice(), Some(0)); // "off" (0.0)
+        assert_eq!(sharpening.text(None), "off (default)");
+        let texture = own("texture_detail");
+        assert_eq!(texture.default_choice(), Some(0)); // "full"
+        assert_eq!(texture.text(None), "full (default)");
+
+        // A default that is no choice keeps its own entry first.
+        let upscaler = own("upscaler");
+        assert_eq!(upscaler.default_choice(), None);
+        assert_eq!(upscaler.pick_count(), upscaler.def.choices.len() + 1);
+        assert_eq!(upscaler.pick_index(None), 0);
+        assert_eq!(upscaler.pick_at(0), None);
+        assert_eq!(upscaler.pick_at(1), Some(0));
     }
 }

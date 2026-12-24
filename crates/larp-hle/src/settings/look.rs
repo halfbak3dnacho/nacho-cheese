@@ -90,6 +90,9 @@ pub(super) enum Item {
     Restart,
     /// Keyboard driving.
     KeyboardDriving,
+    /// Closes the game as a window close does: the title is suspended (and
+    /// saves) first.
+    Exit,
 }
 
 struct Section {
@@ -287,6 +290,11 @@ fn tabs(s: &State) -> Vec<Tab> {
         t.sections.retain(|s| !s.items.is_empty());
     }
     tabs.retain(|t| !t.sections.is_empty());
+    // The Exit tab is last: a page of its own, with one row that ends the game.
+    tabs.push(Tab {
+        name: "look.tab.exit",
+        sections: vec![Section { title: "", items: vec![Item::Exit] }],
+    });
     tabs
 }
 
@@ -302,7 +310,9 @@ fn t(key: &str) -> &str {
 /// the help lists them; none for a row whose value is not chosen here.
 fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
     match *item {
-        Item::Opt(o) if s.opts[o].env.is_none() => Some((s.opts[o].def.choices.len() + 1, menu::index(s.opts[o].wanted))),
+        Item::Opt(o) if s.opts[o].env.is_none() => {
+            Some((s.opts[o].pick_count(), s.opts[o].pick_index(s.opts[o].wanted)))
+        }
         Item::Style => Some((2, usize::from(menu::classic(s)))),
         Item::Text => Some((TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0))),
         Item::Heap => {
@@ -321,8 +331,9 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
 fn set_to(s: &mut State, item: Item, to: usize) {
     match item {
         Item::Opt(o) => {
-            if menu::index(s.opts[o].wanted) != to {
-                menu::change(s, o, menu::pick(to));
+            let to = s.opts[o].pick_at(to);
+            if s.opts[o].wanted != to {
+                menu::change(s, o, to);
             }
         }
         Item::Style => {
@@ -362,7 +373,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
-        Item::Restart | Item::Export | Item::Import | Item::Recommend => {}
+        Item::Restart | Item::Exit | Item::Export | Item::Import | Item::Recommend => {}
     }
 }
 
@@ -455,6 +466,11 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     }
                 }
             }
+            Some(Item::Exit) => {
+                if act & CONFIRM != 0 {
+                    crate::modules::lifecycle::exit_game();
+                }
+            }
             Some(Item::Style) => {
                 if act & RESET == 0 || menu::classic(s) {
                     menu::switch_style(s);
@@ -542,19 +558,21 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 Some(var) => s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var])),
                 None if act & RESET != 0 => menu::change(s, o, None),
                 None if slider_opt(&s.opts[o]) => {
-                    let count = s.opts[o].def.choices.len();
-                    let now = s.opts[o].wanted.unwrap_or_else(|| default_choice(&s.opts[o]));
+                    let count = s.opts[o].pick_count();
+                    let now = s.opts[o].pick_index(s.opts[o].wanted);
                     // A slider stops at its ends; it does not wrap round.
                     let next = if back { now.saturating_sub(1) } else { (now + 1).min(count - 1) };
-                    if next != now || s.opts[o].wanted.is_none() {
-                        menu::change(s, o, menu::pick(next + 1));
+                    let to = s.opts[o].pick_at(next);
+                    if s.opts[o].wanted != to {
+                        menu::change(s, o, to);
                     }
                 }
                 None => {
-                    let count = s.opts[o].def.choices.len() + 1;
-                    let now = menu::index(s.opts[o].wanted);
+                    let count = s.opts[o].pick_count();
+                    let now = s.opts[o].pick_index(s.opts[o].wanted);
                     let next = if back { (now + count - 1) % count } else { (now + 1) % count };
-                    menu::change(s, o, menu::pick(next));
+                    let to = s.opts[o].pick_at(next);
+                    menu::change(s, o, to);
                 }
             },
             None => {}
@@ -614,7 +632,7 @@ fn slider_opt(opt: &super::Opt) -> bool {
 /// Where the default of a layer option sits among its choices: the choice
 /// nearest the layer's own default; for a title field, the title's own
 /// value once read; the middle of the list when neither is known.
-fn default_choice(opt: &super::Opt) -> usize {
+fn nearest_default_choice(opt: &super::Opt) -> usize {
     let layer = match opt.def.key {
         "upscaler_sharpening" => Some(0.0),
         "hud_scale" => Some(1.0),
@@ -646,7 +664,7 @@ fn opt_fraction(opt: &super::Opt) -> f32 {
     if span.abs() < f64::EPSILON {
         return 0.0;
     }
-    let index = opt.wanted.unwrap_or_else(|| default_choice(opt)).min(choices.len() - 1);
+    let index = opt.wanted.or_else(|| opt.default_choice()).unwrap_or_else(|| nearest_default_choice(opt)).min(choices.len() - 1);
     (((choices[index].value - first.value) / span) as f32).clamp(0.0, 1.0)
 }
 
@@ -712,8 +730,9 @@ fn set_slider(s: &mut State, item: Item, fraction: f32) -> bool {
                 return false;
             }
             let choice = opt_choice_at(&s.opts[o], fraction);
-            if s.opts[o].wanted != Some(choice) {
-                menu::change(s, o, menu::pick(choice + 1));
+            let to = s.opts[o].choice_pick(choice);
+            if s.opts[o].wanted != to {
+                menu::change(s, o, to);
                 true
             } else {
                 false
@@ -879,8 +898,10 @@ fn view(s: &mut State) -> View {
     let mut n = 0;
     let mut pending_any = false;
     for section in &tabs[tab].sections {
-        lines.push(Line::Heading(upper(t(section.title), chinese)));
-        items.push(None);
+        if !section.title.is_empty() {
+            lines.push(Line::Heading(upper(t(section.title), chinese)));
+            items.push(None);
+        }
         for item in &section.items {
             if n == at {
                 picked = lines.len();
@@ -924,6 +945,14 @@ fn view(s: &mut State) -> View {
                     label: t("look.restart.label").to_owned(),
                     value: t("look.restart.value").to_owned(),
                     values: vec![t("look.restart.value").to_owned()],
+                    control: Control::Choice,
+                    dim: false,
+                    pending: false,
+                },
+                Item::Exit => Line::Row {
+                    label: t("look.exit.label").to_owned(),
+                    value: t("look.exit.value").to_owned(),
+                    values: vec![t("look.exit.value").to_owned()],
                     control: Control::Choice,
                     dim: false,
                     pending: false,
@@ -1022,19 +1051,45 @@ fn view(s: &mut State) -> View {
                             pending: false,
                         },
                         None => {
-                            let values: Vec<String> = std::iter::once(opt.display_text(None))
-                                .chain((0..opt.def.choices.len()).map(|i| opt.display_text(Some(i))))
-                                .collect();
                             let texts: Vec<&str> = opt.def.choices.iter().map(|c| c.text).collect();
-                            let control = match opt.wanted {
-                                Some(i) if texts == ["off", "on"] => Control::Switch(i == 1),
-                                _ if slider_opt(opt) => Control::Slider { fraction: opt_fraction(opt) },
-                                _ => Control::Choice,
+                            let sized = |i: usize| with_size(s, opt, Some(i), opt.display_text(Some(i)));
+                            let (values, control, value) = match opt.default_choice() {
+                                Some(d) => {
+                                    // The default is one of the choices: list the choices
+                                    // alone, the default one marked, and show its control
+                                    // (a switch or a slider) whatever the file holds.
+                                    let cur = opt.wanted.unwrap_or(d);
+                                    let control = if texts == ["off", "on"] {
+                                        Control::Switch(cur == 1)
+                                    } else if slider_opt(opt) {
+                                        Control::Slider { fraction: opt_fraction(opt) }
+                                    } else {
+                                        Control::Choice
+                                    };
+                                    let values: Vec<String> = (0..opt.def.choices.len()).map(&sized).collect();
+                                    let value = values[cur].clone();
+                                    (values, control, value)
+                                }
+                                None => {
+                                    let values: Vec<String> = std::iter::once(opt.display_text(None))
+                                        .chain((0..opt.def.choices.len()).map(|i| opt.display_text(Some(i))))
+                                        .collect();
+                                    let control = match opt.wanted {
+                                        Some(i) if texts == ["off", "on"] => Control::Switch(i == 1),
+                                        _ if slider_opt(opt) => Control::Slider { fraction: opt_fraction(opt) },
+                                        _ => Control::Choice,
+                                    };
+                                    let values: Vec<String> = values
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(j, v)| with_size(s, opt, j.checked_sub(1), v))
+                                        .collect();
+                                    let value = with_size(s, opt, opt.wanted, opt.display_text(opt.wanted));
+                                    (values, control, value)
+                                }
                             };
                             let pending = opt.wanted != opt.running && matches!(opt.when(s.live), When::Start(_));
                             pending_any |= pending;
-                            let values: Vec<String> = values.into_iter().enumerate().map(|(j, v)| with_size(s, opt, j.checked_sub(1), v)).collect();
-                            let value = with_size(s, opt, opt.wanted, opt.display_text(opt.wanted));
                             Line::Row { label, value, values, control, dim: unused(s, opt), pending }
                         }
                     }
@@ -1070,6 +1125,12 @@ fn view(s: &mut State) -> View {
         Some(Item::Restart) => (
             t("look.restart.label").to_owned(),
             t("look.restart.about").to_owned(),
+            Vec::new(),
+            Vec::new(),
+        ),
+        Some(Item::Exit) => (
+            t("look.exit.label").to_owned(),
+            t("look.exit.about").to_owned(),
             Vec::new(),
             Vec::new(),
         ),
@@ -1162,25 +1223,42 @@ fn view(s: &mut State) -> View {
         }
         Some(&Item::Opt(o)) => {
             let opt = &s.opts[o];
-            // The default named for whose it is: the game's or the layer's.
-            let layer = opt.def.target.layer_default().is_some();
-            let short = larp_core::i18n::text(if layer { "menu.value.default" } else { "menu.value.title" });
-            let shown = opt.display_text(None);
-            let whose = t(if layer { "look.default.layer_name" } else { "look.default.title_name" });
-            // "Default (Nacho Cheese): DLSS ...", the value known after a colon.
-            let detail = shown.strip_prefix(short).map(str::trim).and_then(|d| d.strip_prefix('(')).and_then(|d| d.strip_suffix(')'));
-            let default_text = match detail {
-                Some(d) if !d.is_empty() => format!("{whose}: {d}"),
-                _ => whose.to_owned(),
-            };
+            let resolved = opt.default_choice();
             let options = if slider_opt(opt) {
                 Vec::new()
+            } else if let Some(d) = resolved {
+                // The choices alone; the one carrying the default is marked.
+                let cur = opt.wanted.unwrap_or(d);
+                (0..opt.def.choices.len())
+                    .map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), i == cur))
+                    .collect()
             } else {
+                // The default named for whose it is: the game's or the layer's.
+                let layer = opt.def.target.layer_default().is_some();
+                let short = larp_core::i18n::text(if layer { "menu.value.default" } else { "menu.value.title" });
+                let shown = opt.display_text(None);
+                let whose = t(if layer { "look.default.layer_name" } else { "look.default.title_name" });
+                // "Default (Nacho Cheese): DLSS ...", the value known after a colon.
+                let detail = shown.strip_prefix(short).map(str::trim).and_then(|d| d.strip_prefix('(')).and_then(|d| d.strip_suffix(')'));
+                let default_text = match detail {
+                    Some(d) if !d.is_empty() => format!("{whose}: {d}"),
+                    _ => whose.to_owned(),
+                };
                 let mut options = vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())];
                 options.extend((0..opt.def.choices.len()).map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))));
                 options
             };
             let mut notes = Vec::new();
+            // A setting the title takes by a frame reset while it runs: say so,
+            // and that in this build the reset has crashed the game.
+            if opt.env.is_none() && matches!(opt.when(s.live), When::Reset) {
+                let key = if opt.def.key == "sync_interval" {
+                    "setting.sync_interval.warning"
+                } else {
+                    "menu.warning.frame_reset"
+                };
+                notes.push(t(key).to_owned());
+            }
             if matches!(opt.def.key, "scaling_mode" | "upscaler_mode") {
                 let (w, h) = output_size(s);
                 notes.push(larp_core::i18n::format("look.res.output", &[&format!("{w} × {h}")]));
@@ -1202,7 +1280,7 @@ fn view(s: &mut State) -> View {
                     notes.push(format!("{}\t{running}", super::file::when_localized(when)));
                 }
             }
-            if opt.env.is_none() {
+            if opt.env.is_none() && resolved.is_none() {
                 // What the first value, the default, is.
                 let key = if opt.def.target.layer_default().is_some() { "look.default.layer" } else { "look.default.title" };
                 notes.push(format!("	{}", t(key)));
@@ -2054,6 +2132,11 @@ fn click_at(s: &mut State, hits: &Hits, x: f32, y: f32) -> bool {
             s.menu.look.choosing = None;
             changed = true;
         }
+        // The Exit row is a button: a click on it ends the game at once.
+        if row.item == Item::Exit {
+            crate::modules::lifecycle::exit_game();
+            return true;
+        }
         if let Some((x0, x1)) = row.slider
             && (x0..=x1).contains(&x)
         {
@@ -2673,7 +2756,7 @@ mod tests {
         // Default: 150 nits of 80..=500.
         let at_default = opt_fraction(paper);
         assert!((at_default - (150.0 - 80.0) / (500.0 - 80.0)).abs() < 1e-4, "{at_default}");
-        assert_eq!(opt_choice_at(paper, at_default), default_choice(paper));
+        assert_eq!(opt_choice_at(paper, at_default), nearest_default_choice(paper));
         assert_eq!(opt_choice_at(paper, 0.0), 0);
         assert_eq!(opt_choice_at(paper, 1.0), paper.def.choices.len() - 1);
         assert_eq!(opt_choice_at(paper, 0.37), opt_choice_at(paper, 0.37));
@@ -2771,7 +2854,8 @@ mod tests {
                 "look.tab.hud",
                 "look.tab.memory",
                 "look.tab.tested",
-                "look.tab.advanced"
+                "look.tab.advanced",
+                "look.tab.exit"
             ]
         );
         // Every option is in exactly one tab.
@@ -2793,6 +2877,26 @@ mod tests {
             let (w, h, px) = paint(&v, 1920, 1080).expect("painted");
             assert_eq!(px.len(), (w * h) as usize, "{}", all[tab].name);
         }
+    }
+
+    #[test]
+    fn the_exit_tab_is_last_and_offers_the_exit_game_button() {
+        let _turn = paint_lock();
+        let mut state = blank_state();
+        let all = tabs(&state);
+        let last = all.len() - 1;
+        assert_eq!(all[last].name, "look.tab.exit");
+        assert_eq!(rows(&all[last]), vec![Item::Exit]);
+        state.menu.look.tab = last;
+        let v = view(&mut state);
+        let label = larp_core::i18n::text("look.exit.label");
+        let about = larp_core::i18n::text("look.exit.about");
+        assert_ne!(about, "look.exit.about");
+        assert_eq!(v.help_title, upper(label, v.chinese));
+        assert_eq!(v.help_text, about);
+        assert!(v.lines.iter().any(|l| matches!(l, Line::Row { label: l, .. } if l == label)));
+        let (w, h, px) = paint(&v, 1280, 720).expect("painted");
+        assert_eq!(px.len(), (w * h) as usize);
     }
 
     fn row_of(state: &State, tab: usize, item: Item) -> Option<usize> {
