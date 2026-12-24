@@ -46,9 +46,9 @@ On top of base `6a25ea8c`:
 - Launcher source added under `launcher/`: `Play Nacho Cheese.exe` (Sol UI, reads/writes
   `game-dir.txt`, starts `bin\larp.exe launch`, options/logs/backup/folder/about actions) and
   `MakeIcon.cs` for the Sol chip icon/banner. Internal `larp.exe`/`LARP_*` names are kept.
-- On branch `perf/next` (not in v1.0.0): `perf/transition-runs-main` merged at `9ede21aa`
-  (adjacent texture transition runs with explicit mip/slice rectangles; default on, kill switch
-  `LARP_TRANSITION_RUNS=0`; still pending its RX 9060 XT ON/OFF A/B and debug-layer validation).
+- Tried and reverted (not in v1.0.0): `perf/transition-runs-main` merged at `9ede21aa`, reverted at
+  `73f64e9d` after the RX 9060 XT daytime-traffic A/B showed no measurable gain (28.81 vs 28.44 fps
+  mean, noise); branch `perf/transition-runs-main` kept for reference.
 
 ## v1.0.0 release (2026-12-23)
 

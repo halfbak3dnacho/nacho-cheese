@@ -41,9 +41,10 @@ This fork includes:
   `options.ini` ships `frame_rate = auto`, `stream_budget = auto` (resolved once on Play) and
   `tier = auto|high|standard|custom` overrides the tier (`custom` leaves your own `user.env`
   resolution/upscaler keys untouched); see `launcher/README.md`.
-Branch `perf/next` (after v1.0.0) includes the adjacent texture transition-runs join (`9ede21aa`,
-adapted from Whiskey/VODKA): default on, kill switch `LARP_TRANSITION_RUNS=0`, pending its
-9060 XT ON/OFF A/B and debug-layer validation before the next release.
+Tried and removed: the adjacent texture transition-runs join (merged `9ede21aa`, adapted from
+Whiskey/VODKA) was reverted (`73f64e9d`) after the RX 9060 XT daytime-traffic A/B showed no
+measurable gain (28.81 vs 28.44 fps mean, within noise); source stays on branch
+`perf/transition-runs-main` for reference.
 
 ## Launch
 
