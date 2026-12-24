@@ -33,9 +33,10 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            frame_rate: "60".into(),
-            // Nacho Cheese RX 9060 XT profile: Series X's own 6236 MB budget.
-            stream_budget: "6236".into(),
+            // Auto: no forced frame rate or budget; Play Nacho Cheese.exe resolves
+            // the profile from the detected GPU (options.ini / user.env override).
+            frame_rate: "auto".into(),
+            stream_budget: "auto".into(),
             fsr_fg_version: "default".into(),
             warnings: Vec::new(),
         }
@@ -164,15 +165,15 @@ pub fn parse_options(text: &str) -> Result<Options> {
             }
         }
     }
-    if !matches!(opt.frame_rate.as_str(), "30" | "40" | "60") {
+    if !matches!(opt.frame_rate.as_str(), "auto" | "30" | "40" | "60") {
         bail!(
-            "options.ini: frame_rate is 30, 40 or 60, not {}",
+            "options.ini: frame_rate is auto, 30, 40 or 60, not {}",
             opt.frame_rate
         );
     }
     if !valid_stream_budget(&opt.stream_budget) {
         bail!(
-            "options.ini: stream_budget is default or a number of MB (as 2000), not {}",
+            "options.ini: stream_budget is auto, default or a number of MB (as 2000), not {}",
             opt.stream_budget
         );
     }
@@ -187,6 +188,7 @@ pub fn parse_options(text: &str) -> Result<Options> {
 
 fn valid_stream_budget(value: &str) -> bool {
     value == "default"
+        || value == "auto"
         || (value.len() <= 7
             && value
                 .as_bytes()
@@ -322,7 +324,8 @@ pub fn plan(
     clear.sort();
     clear.dedup();
 
-    // Nacho Cheese RX 9060 XT profile defaults. `user.env` (below) overrides
+    // Neutral defaults (no GPU assumptions): the GPU profile is resolved by the
+    // launcher, or set in options.ini / user.env. `user.env` (below) overrides
     // any of these, including removing one with an empty value.
     let mut env: Vec<EnvOp> = vec![
         EnvOp::Set(
@@ -333,7 +336,6 @@ pub fn plan(
             "LARP_DATA_DIR".into(),
             package.join("data").display().to_string(),
         ),
-        EnvOp::Set("LARP_FRAME_RATE".into(), opt.frame_rate.clone()),
         EnvOp::Set(
             "LARP_DLSS_PATH".into(),
             bin.join("dlss").display().to_string(),
@@ -349,6 +351,9 @@ pub fn plan(
         EnvOp::Set("LARP_PIPELINE_WAIT_MS".into(), "8".into()),
         EnvOp::Set("LARP_HITCH_MS".into(), "50".into()),
     ];
+    if opt.frame_rate != "auto" {
+        env.push(EnvOp::Set("LARP_FRAME_RATE".into(), opt.frame_rate.clone()));
+    }
     if opt.fsr_fg_version != "default" {
         env.push(EnvOp::Set(
             "LARP_FSR_FG_VERSION".into(),
@@ -376,7 +381,7 @@ pub fn plan(
         args.push("--console".into());
         args.push("series-s".into());
     }
-    if opt.stream_budget != "default" {
+    if opt.stream_budget != "default" && opt.stream_budget != "auto" {
         args.push("--stream-budget".into());
         args.push(opt.stream_budget.clone());
     }
@@ -530,9 +535,12 @@ mod tests {
     #[test]
     fn options_default_and_override_and_warn() {
         let d = parse_options("").unwrap();
-        assert_eq!(d.frame_rate, "60");
-        assert_eq!(d.stream_budget, "6236");
+        assert_eq!(d.frame_rate, "auto");
+        assert_eq!(d.stream_budget, "auto");
         assert_eq!(d.fsr_fg_version, "default");
+        let a = parse_options("frame_rate = auto\nstream_budget = auto\n").unwrap();
+        assert_eq!(a.frame_rate, "auto");
+        assert_eq!(a.stream_budget, "auto");
         let o = parse_options(concat!(
             "\u{feff}; comment\n",
             "frame_rate = 40 # inline\n",
@@ -661,7 +669,7 @@ mod tests {
     }
 
     #[test]
-    fn default_plan_uses_the_nacho_cheese_9060_profile() {
+    fn default_plan_is_neutral_until_options_or_user_env_choose() {
         let dir = std::env::temp_dir().join(format!("larp-launch-defaults-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("bin")).unwrap();
@@ -670,15 +678,12 @@ mod tests {
         fs::create_dir_all(&game).unwrap();
         File::create(game.join("game_scarlett_master.exe")).unwrap();
         fs::write(dir.join("game-dir.txt"), format!("{}\n", game.display())).unwrap();
+        // No options.ini: no GPU profile is assumed (auto frame rate and budget).
         let p = plan(&dir, false, false, &[]).unwrap();
         let args = p.args.iter().map(String::as_str).collect::<Vec<_>>();
-        assert!(
-            args.windows(2)
-                .any(|w| w == ["--stream-budget", "6236"]),
-            "{args:?}"
-        );
+        assert!(!args.iter().any(|a| *a == "--stream-budget"), "{args:?}");
+        assert_eq!(p.effective("LARP_FRAME_RATE"), None);
         for (name, value) in [
-            ("LARP_FRAME_RATE", "60"),
             ("LARP_PIPELINE_WAIT_MS", "8"),
             ("LARP_HITCH_MS", "50"),
             ("LARP_CONTROLS", "pad"),
@@ -691,22 +696,32 @@ mod tests {
         // Crash/stall diagnostics stay opt-in (engine defaults: DRED off, stall 20 s).
         assert_eq!(p.effective("LARP_D3D12_DRED"), None);
         assert_eq!(p.effective("LARP_STALL_S"), None);
-        // Series S carries the same default budget unless options.ini overrides it.
+        // Series S adds --console series-s only.
         let s = plan(&dir, true, false, &[]).unwrap();
         let sargs = s.args.iter().map(String::as_str).collect::<Vec<_>>();
         assert!(sargs.windows(2).any(|w| w == ["--console", "series-s"]), "{sargs:?}");
-        assert!(sargs.windows(2).any(|w| w == ["--stream-budget", "6236"]), "{sargs:?}");
-        // options.ini overrides the budget; "default" passes no --stream-budget,
-        // letting the engine use its own/automatic small-card sizing.
+        assert!(!sargs.iter().any(|a| *a == "--stream-budget"), "{sargs:?}");
+        // options.ini explicit profile values behave as before.
+        fs::write(dir.join("options.ini"), "frame_rate = 60\nstream_budget = 6236\n").unwrap();
+        let p = plan(&dir, false, false, &[]).unwrap();
+        let args = p.args.iter().map(String::as_str).collect::<Vec<_>>();
+        assert!(args.windows(2).any(|w| w == ["--stream-budget", "6236"]), "{args:?}");
+        assert_eq!(p.effective("LARP_FRAME_RATE"), Some("60"));
+        // options.ini overrides the budget; "default"/"auto" pass no --stream-budget,
+        // letting the engine use its own/automatic sizing.
         fs::write(dir.join("options.ini"), "stream_budget = 3977\n").unwrap();
         let p = plan(&dir, false, false, &[]).unwrap();
         let args = p.args.iter().map(String::as_str).collect::<Vec<_>>();
         assert!(args.windows(2).any(|w| w == ["--stream-budget", "3977"]), "{args:?}");
+        fs::write(dir.join("options.ini"), "frame_rate = auto\nstream_budget = auto\n").unwrap();
+        let p = plan(&dir, false, false, &[]).unwrap();
+        assert!(!p.args.iter().any(|a| a == "--stream-budget"), "{:?}", p.args);
+        assert_eq!(p.effective("LARP_FRAME_RATE"), None);
         fs::write(dir.join("options.ini"), "stream_budget = default\n").unwrap();
         let p = plan(&dir, false, false, &[]).unwrap();
         assert!(!p.args.iter().any(|a| a == "--stream-budget"), "{:?}", p.args);
         fs::remove_file(dir.join("options.ini")).unwrap();
-        // user.env still overrides the profile defaults.
+        // user.env still overrides the defaults.
         fs::write(
             dir.join("user.env"),
             "LARP_PIPELINE_WAIT_MS=50\nLARP_PROMPTS=auto\nLARP_CONTROLS=\n",

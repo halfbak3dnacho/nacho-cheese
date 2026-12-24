@@ -233,6 +233,8 @@ fn output_size_alias(text: &str) -> &str {
         "3840x2160"
     } else if t.eq_ignore_ascii_case("1440p") {
         "2560x1440"
+    } else if t.eq_ignore_ascii_case("1152p") {
+        "2048x1152"
     } else if t.eq_ignore_ascii_case("1080p") {
         "1920x1080"
     } else if t.eq_ignore_ascii_case("936p") {
