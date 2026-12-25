@@ -13,8 +13,16 @@ changes; product documentation uses the Nacho Cheese name.
   - https://github.com/larpcity/larp
   - https://github.com/gamingwithhomie/larp
 - VODKA performance fork (GPL-3.0-or-later): performance-port source used by the base branch.
-- VIctory by Marvisak and original `larp` by CNF and all contributors; see [CREDITS.md](CREDITS.md)
-  and the GPL `LICENSE` for the full upstream notice and contributor history.
+- VIctory by Marvisak (https://github.com/Marvisak/VIctory, GPL-3.0-or-later) and original `larp`
+  by CNF and all contributors; see [CREDITS.md](CREDITS.md) and the GPL `LICENSE` for the full
+  upstream notice and contributor history.
+- LumeGX-RDNA1 / LumeGX 1.0.8 by gabztoo and contributors (GPL-3.0-or-later), including SonicRaT's
+  replacement-shader work (PR #45 / commit `4cd580f`): source of the tiled-lighting replacements
+  and the `6318f669e4f17d65` composite copy shared with the low-tier build; pulled from the
+  low-tier build and modified/adapted for this layer (not an exact merge of upstream).
+- Kelvaroq (GPL-3.0-or-later): host-RAM admission floor `LARP_HOST_RAM_FLOOR_MB` (card_budget
+  0091/0099), pulled via LarpCity #1162 (`e15cd818`) and adapted to this layer's host structures
+  (not an exact merge); see [CREDITS.md](CREDITS.md).
 - No game files, game code, or copyrighted game assets are included in this repository.
 
 ## Changes in this Nacho Cheese source fork
@@ -49,6 +57,21 @@ On top of base `6a25ea8c`:
 - Tried and reverted (not in v1.0.0): `perf/transition-runs-main` merged at `9ede21aa`, reverted at
   `73f64e9d` after the RX 9060 XT daytime-traffic A/B showed no measurable gain (28.81 vs 28.44 fps
   mean, noise); branch `perf/transition-runs-main` kept for reference.
+
+## v1.2.2 release (2026-12-25)
+
+- Tag `nacho-cheese-v1.2.2` (main): provenance/credits update only; no engine, shader, option or
+  default change. Engine `bin/larp.exe` (18,350,592 bytes, SHA-256
+  `6A51DCA60208CFD47613CA264BB55B8ECA1C9748A5B04F06EBCE82CEE1C64260`) and launcher
+  `Play Nacho Cheese.exe` (90,112 bytes, SHA-256
+  `36AD53848342120039AB5381CAF9156E327C48A5C3557D3579C4AE489821571F`) are identical to v1.2.1.
+  `CREDITS.md` and `SOURCE.md` add Kelvaroq's host-RAM floor (`LARP_HOST_RAM_FLOOR_MB`),
+  LumeGX-RDNA1 (gabztoo and contributors) and SonicRaT's replacement-shader work
+  (`4cd580f`), with explicit notes that the shaders/code are modified adaptations rather than
+  exact merges, and add the VIctory/Marvisak URL and license. Package zip, sidecar and source
+  archive were rebuilt with the updated documents.
+- Release assets: `nacho-cheese-v1.2.2.zip`, `nacho-cheese-v1.2.2.sha256.txt`,
+  `nacho-cheese-v1.2.2-source.zip` (git archive of the tag).
 
 ## v1.2.1 release (2026-12-25)
 

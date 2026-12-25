@@ -12,8 +12,15 @@ records them for licence compliance and provenance.
 - **VODKA** performance fork and contributors (GPL-3.0-or-later): AMD-safe performance work
   ported into the base branch (fat LTO/codegen-units, RT VBuffer counter gates, RayQuery flags,
   pipeline fill lane and hitch fixes, fence wait, memory/worker throttles).
-- **VIctory** by Marvisak and the original `larp` project by CNF and contributors, and all other
-  upstream forks and patch authors whose work is included in the base compatibility layer.
+- **VIctory** by Marvisak (https://github.com/Marvisak/VIctory, GPL-3.0-or-later) and the original
+  `larp` project by CNF and contributors, and all other upstream forks and patch authors whose
+  work is included in the base compatibility layer.
+- **LumeGX-RDNA1 / LumeGX 1.0.8** by gabztoo and contributors
+  (https://github.com/gabztoo/LumeGX-RDNA1, GPL-3.0-or-later), including SonicRaT's
+  replacement-shader work (PR #45 / commit `4cd580f`), shared through the Nacho low-tier RDNA1
+  build.
+- **Kelvaroq** (GPL-3.0-or-later): host-RAM admission floor (0091/0099), ported and modified from
+  the upstream gate via LarpCity #1162 (not an exact merge).
 - The game's original creators, publishers and trademark holders are not affiliated with this
   project. No game files or copyrighted game assets are included.
 
@@ -50,17 +57,26 @@ records them for licence compliance and provenance.
   compute `2dc364df5d3278b8` (FinalGather_0), `940c2635dc1312f4` (FinalGather_1),
   `34fb51b8a0312e82` (TemporalResolve), `fd46520032208bed` (LuminanceBilateralGrid),
   `f0c91b4d2578f5bf` (GenerateMaterialMasks), `8cb27ccf2d50c606` (RadianceSpatialFilter);
-  pixel `6318f669e4f17d65` (PS_CompositeNMB, shared with the Nacho low-tier build's hand-written
-  version), `d9fcb8a4425fc59b` (DeferredTexturedStdNC), `a9a0b814cd938ec0` (TL PBR translucency),
+  pixel `6318f669e4f17d65` (PS_CompositeNMB, shared with the Nacho low-tier build; see the
+  LumeGX-RDNA1 / SonicRaT entry below), `d9fcb8a4425fc59b` (DeferredTexturedStdNC), `a9a0b814cd938ec0` (TL PBR translucency),
   `19acd330dacc8f32` / `2af15279e972b948` (vehicle livery deferred), `6539386abadf88c7`
   (PropFoliageDeferredTo_GBuffer, user-data row bias fixed for this layer's 16-dword user data),
   and the ABI drop-ins `43fc2af1f70920f1`, `43e24028d4a1faef`, `456f02b52910aabc`,
   `e732a8b4bea4c0dd`, `64ea0f3428db6a24`, `2809db6c31de483d`, `9d1d228b02e56a96`,
   `6697dff15287e544`. Adapted HLSL headers state the source and the changes.
-- Hand-written tiled-lighting replacements shared from the Nacho low-tier RDNA1 build (LumeGX):
-  `1cd9bc634417a981`, `48e74d16cbfa45e3`, `21e71a8255a23fba`, `78a7a69c077ecfdc` and their
-  `tl_pbr_*.hlsli` headers (same replacement ABI: `view_heap_layout.hlsli`, `t252`/`t253`, immediate
-  samplers s0..s4).
+- **SonicRaT / LumeGX-RDNA1** (gabztoo/LumeGX-RDNA1, LumeGX 1.0.8, GPL-3.0-or-later): tiled-lighting
+  and related replacement shaders authored in LumeGX-RDNA1 PR #45 / commit `4cd580f`
+  (`shaders/replace/tl_pbr_*.hlsli`, `1cd9bc634417a981`, `48e74d16cbfa45e3`, `21e71a8255a23fba`,
+  `78a7a69c077ecfdc`, and the `6318f669e4f17d65` composite replacement shared with the Nacho
+  low-tier build), pulled from the Nacho low-tier RDNA1 build and modified/adapted here to this
+  layer's replacement ABI (`view_heap_layout.hlsli`, `t252`/`t253`, immediate samplers s0..s4).
+  These are adaptations, not exact merges of the upstream files.
+- **Kelvaroq** (GPL-3.0-or-later): host-RAM admission floor `LARP_HOST_RAM_FLOOR_MB`
+  (`crates/larp-gpu/src/host.rs`, `crates/larp-gpu/src/shadow.rs`), pulled from Kelvaroq's
+  `card_budget` 0091/0099 (via LarpCity #1162, `e15cd818`) and adapted to this layer's host
+  structures: new card-side shadow copies stay on the host below the free physical-RAM floor;
+  uploads that already return host memory are never gated. This is an adaptation, not an exact
+  merge of the upstream code.
 - larp-more-better v0.8.1 (GPL-3.0-or-later; `emit/f16native.rs`): bit-exact short f32->f16 narrowing
   (`f16_short` in `lower.rs`), replacing the longer software sequence for every exact-path narrowing.
 - VGLALALA/vodka-rdna v1.5.0-pre.4 (GPL-3.0-or-later): improved RDNA-oriented replacement HLSLs
