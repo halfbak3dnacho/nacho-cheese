@@ -265,3 +265,21 @@ Final build `bin/larp.exe` 18,251,264 bytes SHA-256 `35625CB4216ADA61DE92C01D554
   Max Low and Low logged no region messages. The top profiles are experimental/opt-in.
 - Unit tests: `larp-hle` 454 passed (profiles valid/live/monotonic, apply/restore, switch persistence, sync
   interval and classic untested gating, Lab tabs); `larp-core` i18n 13 passed (627 keys in 11 locales).
+
+### RDNA replacements from vodka-rdna 1.5.0-pre.4 and wave-gate trial (2026-12-25)
+
+- Replaced six replacement HLSLs with the improved RDNA-oriented versions from
+  `VGLALALA/vodka-rdna` v1.5.0-pre.4 (GPL-3.0-or-later): `2dc364df5d3278b8` (FinalGather_0),
+  `34fb51b8a0312e82` (TemporalResolve), `940c2635dc1312f4` (FinalGather_1 SSS), `f0c91b4d2578f5bf`
+  (GenerateMaterialMasks), `456f02b52910aabc` (CompositeIndirectDrawBlend) and `e732a8b4bea4c0dd`
+  (VS_TileGrid); the four computes compile to 18,240 / 15,260 / 20,700 / 24,324 B DXIL. In-game warm A/B
+  (`2026-12-25-rdnaopt1`, new exe both arms, 20 s dwell, 12 s settle): `rdnaopt` 39.12 fps / 25.35 ms
+  @ 3,495 draws vs `ref` (previous 116-replacement folder) 39.02 fps / 25.6 ms @ 3,577 draws; 0 errors both
+  (final v1.2.1 exe rebuilt from the same tree: 6A51DCA6...).
+  +0.26% fps and -0.25 ms with 2.3% fewer draws (≈ +2.7% per draw). Route screenshot rendered normally.
+- Trial of vodka-rdna's compute `waveAnyTrue` gating pass (`guarded.rs`, simplified to the per-lane
+  wave-fast-skip form, new `LARP_SHADER_OPT` pass bit 128 = 255 mask): 167 larp-shader tests passed after
+  declaring `WAVE_OPS` when the pass added a wave op; warm `gates_b` 39.05 fps / 25.5 ms @ 3,497 draws
+  (0 errors) vs 39.12 / 25.35 without it - no measurable spot gain, and the changed shader-opt identity
+  forced a 12-minute full retranslation/pipeline cold start (`gates_a`). Reverted: default mask stays 127,
+  and only the six RDNA replacement HLSLs are kept.

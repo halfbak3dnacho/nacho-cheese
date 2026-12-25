@@ -1,4 +1,4 @@
-// e732a8b4bea4c0dd, vertex: VS_TileGridDefaultPass (8x8 pixel tile grid, DoF composite).
+// e732a8b4bea4c0dd, vertex: 8x8 pixel tile-grid zero-GS rectangle vertex shader (DoF composite).
 // Paired with pixel 456f02b52910aabc under console TOPO(19) (RECTANGLES).
 //
 // Zero-GS rectangle expansion:
@@ -7,7 +7,7 @@
 // - On PC, `pipeline/host.rs` omits `rect_list_gs` for this replacement and `draw.rs` /
 //   `indirect.rs` expand each 3-vertex rectangle into 6 triangle-list vertices (2 CCW
 //   triangles covering [tileX, tileX + 8] x [tileY, tileY + 8]).
-// - Eliminates both vertex-buffer reads (InputLayout stripped) and the NVIDIA Ampere
+// - Eliminates both vertex-buffer reads (InputLayout stripped) and the
 //   Geometry Shader VPC/serializer bottleneck.
 //
 // Interface (subset of translation):

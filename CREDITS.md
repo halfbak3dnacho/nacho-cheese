@@ -63,6 +63,11 @@ records them for licence compliance and provenance.
   samplers s0..s4).
 - larp-more-better v0.8.1 (GPL-3.0-or-later; `emit/f16native.rs`): bit-exact short f32->f16 narrowing
   (`f16_short` in `lower.rs`), replacing the longer software sequence for every exact-path narrowing.
+- VGLALALA/vodka-rdna v1.5.0-pre.4 (GPL-3.0-or-later): improved RDNA-oriented replacement HLSLs
+  `2dc364df5d3278b8`, `34fb51b8a0312e82`, `940c2635dc1312f4`, `f0c91b4d2578f5bf` (compute),
+  `456f02b52910aabc` (pixel) and `e732a8b4bea4c0dd` (vertex). The waveAnyTrue compute gating pass
+  was prototyped but left out: no measurable spot gain, and it changed every program's cache
+  identity (12-minute cold rebuild).
 
 ## License notice
 

@@ -50,6 +50,19 @@ On top of base `6a25ea8c`:
   `73f64e9d` after the RX 9060 XT daytime-traffic A/B showed no measurable gain (28.81 vs 28.44 fps
   mean, noise); branch `perf/transition-runs-main` kept for reference.
 
+## v1.2.1 release (2026-12-25)
+
+- Tag `nacho-cheese-v1.2.1` (main): upgrades six replacement HLSLs to the RDNA-oriented versions
+  from vodka-rdna v1.5.0-pre.4 (`2dc364df`, `34fb51b8`, `940c2635`, `f0c91b4d`, `456f02b5`,
+  `e732a8b4`; CREDITS.md). Warm A/B on RX 9060 XT: 39.12 fps / 25.35 ms @ 3,495 draws vs previous
+  116 folder 39.02 fps / 25.6 ms @ 3,577 draws (0 errors). No translator, option or default change
+  from v1.2.0; `LARP_SHADER_OPT` default mask stays 127. Built binary: `bin/larp.exe` 18,350,592
+  bytes SHA-256 `6A51DCA60208CFD47613CA264BB55B8ECA1C9748A5B04F06EBCE82CEE1C64260`;
+  `Play Nacho Cheese.exe` 90,112 bytes SHA-256
+  `36AD53848342120039AB5381CAF9156E327C48A5C3557D3579C4AE489821571F`.
+- Release assets: `nacho-cheese-v1.2.1.zip`, `nacho-cheese-v1.2.1.sha256.txt`,
+  `nacho-cheese-v1.2.1-source.zip` (git archive of the tag).
+
 ## v1.2.0 release (2026-12-25)
 
 - Tag `nacho-cheese-v1.2.0` (main): adds 18 round-2 replacement HLSLs (116 usable replacements total:

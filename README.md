@@ -5,13 +5,14 @@ source fork for running your own Xbox Series title files on Windows, tuned for a
 16 GB (RDNA 4)** with ray tracing kept on. It is the high-tier sibling of the
 [`nacho` low-tier build](https://github.com/halfbak3dnacho/nacho) (RDNA 1 / LumeGX 1.0.8).
 
-> **v1.2.0 release (2026-12-25).** Nacho Cheese high-tier build: 116 shader replacements, the
-> scoped fast-float pass (40 hot hashes) and bit-exact f16 short narrowing; opt-in **Nacho Lab**
-> in F10 (ten live performance profiles, 10-second benchmark, diagnostics, Restore my settings),
-> with untested options and sync interval hidden behind its switch. In-game tested on RX 9060 XT
-> 16 GB (Windows 11): launches, F10 Sol menu, F9 card, warm A/B measurements (see
+> **v1.2.1 release (2026-12-25).** Nacho Cheese high-tier build: 116 shader replacements (six
+> upgraded to improved RDNA-oriented HLSLs from vodka-rdna v1.5.0-pre.4), the scoped fast-float
+> pass (40 hot hashes) and bit-exact f16 short narrowing; opt-in **Nacho Lab** in F10 (ten live
+> performance profiles, 10-second benchmark, diagnostics, Restore my settings), with untested
+> options and sync interval hidden behind its switch. In-game tested on RX 9060 XT 16 GB
+> (Windows 11): launches, F10 Sol menu, F9 card, warm A/B measurements (see
 > `docs/performance-notes.md`). Download from the
-> [nacho-cheese-v1.2.0 release](https://github.com/halfbak3dnacho/nacho-cheese/releases/tag/nacho-cheese-v1.2.0);
+> [nacho-cheese-v1.2.1 release](https://github.com/halfbak3dnacho/nacho-cheese/releases/tag/nacho-cheese-v1.2.1);
 > this repository is the matching source. Spot measurements only; no broad benchmark claim.
 
 This repository contains **no game files, game assets, or ISOs**. You supply your own copy of
