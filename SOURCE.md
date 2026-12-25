@@ -50,6 +50,25 @@ On top of base `6a25ea8c`:
   `73f64e9d` after the RX 9060 XT daytime-traffic A/B showed no measurable gain (28.81 vs 28.44 fps
   mean, noise); branch `perf/transition-runs-main` kept for reference.
 
+## v1.1.0 release (2026-12-25)
+
+- Tag `nacho-cheese-v1.1.0` (main): v1.0.0 release plus work through `e160656a` on `perf/next`:
+  F10 settings menu fixes (default choices marked in place, Exit tab, frame-reset warnings), scoped
+  FAST_FP shader fast path (`LARP_SHADER_OPT` bit 512 / default-on 39-hash `LARP_FAST_FP_HASHES` hot
+  list; nearest-even f16 narrowing uses hardware `legacyF32ToF16`, round-toward-zero callers stay
+  exact; native `FMax`/`FMin`), per-program FAST_FP shader cache key byte and canonical list digest in
+  the warm-manifest identity, `larp translate --save-dxil <DIR>`, and six Tequila v0.6.0 compute
+  replacements adapted to this layer's ABI via `shaders/replace/promoted_abi.hlsli` (`2dc364df5d3278b8`,
+  `940c2635dc1312f4`, `34fb51b8a0312e82`, `fd46520032208bed`, `f0c91b4d2578f5bf`, `8cb27ccf2d50c606`;
+  `apps/larp/build.rs` compiles wide-heap variants for replacements that include `promoted_abi.hlsli`).
+  Defaults keep full textures, full detail and no quality-lowering profile. Built binaries: `bin/larp.exe`
+  18,251,264 bytes SHA-256 `35625CB4216ADA61DE92C01D554D48AB11A17918020754ADFF7C452EC836E15F`;
+  `Play Nacho Cheese.exe` 90,112 bytes SHA-256 `36AD53848342120039AB5381CAF9156E327C48A5C3557D3579C4AE489821571F`.
+- Release assets: `nacho-cheese-v1.1.0.zip`, `nacho-cheese-v1.1.0.sha256.txt`,
+  `nacho-cheese-v1.1.0-source.zip` (git archive of the tag). Package `bin/shader-replace` carries 98
+  usable replacements (92 stock + 6 adapted Tequila computes). Spot A/B measurements are in
+  `docs/performance-notes.md` and the release notes.
+
 ## v1.0.0 release (2026-12-23)
 
 - Tag `nacho-cheese-v1.0.0` (main): release source tree = integration work on
