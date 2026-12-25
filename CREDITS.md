@@ -31,6 +31,10 @@ records them for licence compliance and provenance.
 - Transition-run barrier joins (Whiskey v0.1.1, adapted via VODKA v0.7.2/0.7.3): merged at
   `9ede21aa` on `perf/next`, reverted at `73f64e9d` after the RX 9060 XT A/B showed no measurable
   gain; kept on branch `perf/transition-runs-main` for reference.
+- VODKA v0.8.1 `fast_fp` optimizer pass, adapted as `FAST_FP` (`LARP_SHADER_OPT` bit 512, off by
+  default in the mask; scoped per program by the default-on 39-hash `LARP_FAST_FP_HASHES` hot list):
+  nearest-even f16 narrowing becomes the hardware `legacyF32ToF16` operation (round-toward-zero
+  callers keep the exact sequence) and `v_max_f32`/`v_min_f32` use native `FMax`/`FMin`.
 - VODKA v0.8.1 replacement compute shaders `0908c3a85098c08c`, `6f225b641c5b0708` (with
   `water_transmission.hlsli`), `a25ed0e3d4d521ba`, `b1317a69b11072be` and `eae3498e6553afa8`
   (GPL-3.0-or-later; the HLSL files state their upstream lineage).
@@ -40,6 +44,14 @@ records them for licence compliance and provenance.
   `shader_replace.rs`; the two sun-tile compute programs stay unpromoted (VODKA #2571). The four
   VODKA sidecar replacements that also need promoted SRVs / table SRVs / table UAVs are not
   included.
+- Tequila v0.6.0 (recompdev/tequila, GPL-3.0-or-later; adapted from VODKA v0.8.1) hand-written
+  replacement compute shaders, converted to this layer's replacement ABI (`promoted_abi.hlsli`:
+  `t252` table lists, `t253` view shifts, `ResourceDescriptorHeap` views, `b0` user data):
+  `2dc364df5d3278b8` (FinalGather_0), `940c2635dc1312f4` (FinalGather_1),
+  `34fb51b8a0312e82` (TemporalResolve), `fd46520032208bed` (LuminanceBilateralGrid),
+  `f0c91b4d2578f5bf` (GenerateMaterialMasks), `8cb27ccf2d50c606` (RadianceSpatialFilter). The
+  adapted HLSL headers state the source and the changes (binding preamble rewritten; 8x4 thread
+  group instead of the paired 8x8 form where the source paired two console groups).
 
 ## License notice
 

@@ -134,3 +134,86 @@ RX 9060 XT, 1080p, FSR, RT on, 16 GB, warm cache:
 - heaviest ~14.8k-draw city: 19-23 fps; 1% lows still short;
 - full texture detail is worse than `1 level down` on this system;
 - `stream_budget = 6236` for 16 GB, `3977` (Series S) for 8 GB.
+
+## 2026-12-25 shader attack (RX 9060 XT, 2560x1440 FSR 0.75, FG off, default visuals)
+
+Daytime traffic spot (`Behind on Payments` manual save + route `57:1500;44:3000`), GPU-bound. Profiles taken with
+`LARP_CARD_TIMES=1` (inflates frame time; compare zones, not raw fps). Baseline GPU work 33.15 ms/frame + 3.02 ms
+between-list gaps; the heaviest single pipeline was `PS_OctaVsplit_60c60b2c` + `VS_OctaVsplitWind` at **5.52-5.74
+ms/frame** (13 draws/frame). Its translated DXIL was 12,340 instructions from 636 IR instructions (native 681):
+`lower.rs`'s bit-exact software f16 narrowing (`f16_bits`, ~50 integer ops per conversion) expanded ~230
+conversions (`and` 2,688 / `lshr` 1,737 / `icmp` 1,664 / `select` 1,534 ...).
+
+### FAST_FP (`LARP_SHADER_OPT` bit 512, ported from VODKA v0.8.1 `fast_fp`)
+
+- `f16_bits` emits one hardware `legacyF32ToF16` (DXIL op 130, masked to 16 bits) instead of the software
+  sequence for nearest-even callers; round-toward-zero callers (`rtz`, e.g. `v_cvt_pkrtz_f16_f32`) keep the
+  exact sequence because the hardware conversion's rounding is implementation-defined (DXIL documents
+  toward-zero; native NVIDIA does so, other hosts have been observed to round to nearest-even). `max_min`
+  returns native `FMax`/`FMin` directly. Opt-in fast-math, not bit-exact. Tequila/VODKA ship the same pass
+  by default on NVIDIA and RX 9000.
+- Offline DXIL: `PS_OctaVsplit` 80,198 -> 28,310 B (~12.3k -> 2,722 instructions; 234 hardware conversions,
+  the round-toward-zero callers keep the exact sequence); Octa family -60..66%;
+  `CS_AlphaTransmissionBlurGaussianX/Y` -53%; other hot compute/draw programs -2..15%.
+- Scoped by program hash: per-program membership is a byte in the shader cache key (`shader_cache.rs`,
+  `KEYED = 32+1+1+1+32`); the list digest is in the manifest identity (`pipeline/manifest.rs`), so changing the
+  list re-translates only listed programs and rebuilds the warm manifest; pipeline blobs recompile only where the
+  translated code changed (a 39-hash list warm run took 1m41s after the baseline cache existed).
+- Default list: `DEFAULT_FAST_FP_HASHES` (39 hot hashes at the spot) is on when `LARP_FAST_FP_HASHES` is unset;
+  `0`/`off`/`false`/`no`/`none` disables; a comma/space list overrides; a value naming no valid hash falls back
+  to the default list.
+- Measured in-game: Octa pixel zone 5.66 -> **0.80 ms/frame** (card times; graphics queue 34.5-35.1 -> 27.9-30.1
+  ms). Spot A/B (30 s dwell, warm): base_a 27.75 fps / 36.0 ms @ 3,738 draws vs combo_a 33.42 fps / 29.8 ms @
+  3,708 draws (**+20.4%**); base_c 30.1 fps / 33.9 ms @ 3,495 draws vs combo_c 35.37 fps / 28.0 ms @ 3,573 draws
+  (**+17.5%**). `base_b` and `both_c` each crashed with a GPU device removal during world load after a ~0.9 s
+  hitch; both were load-phase crashes under repeated launch/exit cycles, not tied to FAST_FP or replacements,
+  and remain under watch.
+
+### Tequila v0.6.0 hand-written compute replacements (adapted to our ABI)
+
+Six tuned compute HLSLs from Tequila v0.6.0 (GPL-3.0-or-later, adapted from VODKA v0.8.1) converted to this
+layer's replacement ABI via `shaders/replace/promoted_abi.hlsli` (`t252` table lists, `t253` view shifts,
+`ResourceDescriptorHeap` views, `b0` user data) and `nacho-tools/convert_tequila_hlds.py`; 8x4 thread group where
+the source paired two console groups (`PAIRED` not implemented in this host). Attribution in `CREDITS.md`.
+Offline `larp translate --validate --pipelines --list`: replaced + validated + host pipeline created for all six.
+
+- `2dc364df` FinalGather_0: zone 0.631 -> **0.390 ms** (DXIL 24,284 vs 41,652 B)
+- `940c2635` FinalGather_1: 0.432 -> **0.255 ms** (25,228 vs 51,620 B)
+- `34fb51b8` TemporalResolve: 0.563 -> **0.361 ms** (19,240 vs 33,044 B)
+- `fd465200` LuminanceBilateralGrid, `f0c91b4d` GenerateMaterialMasks, `8cb27ccf` RadianceSpatialFilter:
+  dropped below the 0.23 ms top-40 cutoff (were 0.329 / 0.271 / 0.240 ms).
+- Profile A/B with `LARP_SHADER_REPLACE=<stock 92 + 6>` (card times): graphics queue 32.9-33.5 -> 30.9-31.7 ms;
+  fps 27.48 -> 29.26 @ 3,676 -> 3,776 draws; 0 errors; route screenshot visually unchanged (lighting/exposure
+  intact). Estimated ~1.1-1.2 ms/frame saved.
+- Not converted yet: `bc6ca78d` Gather_Classified (shared `gather_classified.hlsli` with conditional Texture3D/
+  Texture2DArray/Texture1D bindings and a different user-data role layout).
+
+### Final default-build verification (2026-12-25)
+
+Final build `bin/larp.exe` 18,251,264 bytes SHA-256 `35625CB4216ADA61DE92C01D554D48AB11A17918020754ADFF7C452EC836E15F`
+(39-hash default FAST_FP list + 98 usable replacements: 92 stock + 6 Tequila computes; 0 refused). Warm cache,
+2560x1440 output FSR 0.75 (1080p internal), FG off, full textures/default visuals; spot route `57:1500;44:3000`,
+30 s dwell, 12 s settle, `n=2` per arm, 0 errors in every clean arm:
+
+| arm | replacements | FAST_FP | fps mean | ms median | draws/frame |
+|---|---|---|---|---|---|
+| `default_a` | 98 (new) | default 39-hash list | 34.88 | 28.55 | 3,610 |
+| `default_b` | 98 (new) | default 39-hash list | 36.57 | 26.85 | 3,577 |
+| `fp_off_a` | 98 (new) | `LARP_FAST_FP_HASHES=off` | 31.18 | 32.65 | 3,471 |
+| `fp_off_b` | 98 (new) | `LARP_FAST_FP_HASHES=off` | 30.82 | 33.00 | 3,435 |
+| `old_exe_a` | 92 (stock) | v1.0.0 engine | 30.12 | 33.90 | 3,480 |
+| `old_exe_b` | 92 (stock) | v1.0.0 engine | 30.02 | 33.85 | 3,565 |
+| `stock_off_a` | 92 (stock) | `off` | 29.90 | 34.15 | 3,472 |
+| `stock_off_b` | 92 (stock) | `off` | 30.02 | 33.85 | 3,479 |
+
+- Default build vs `FAST_FP=off` (same 98 replacements): **+11.9% / +18.7%** fps (28.55/26.85 vs 32.65/33.00 ms).
+- Default build vs stock replacements + `off` (same final engine): **+16.7% / +21.8%** fps. New replacements alone
+  (`fp_off` vs `stock_off`): ~+3.9% / +2.7% fps (~0.9-1.2 ms).
+- Default build vs old v1.0.0 engine + stock: **+15.8% / +21.8%** fps.
+- Route screenshots of default/fp_off/old_exe arms visually normal (lighting, exposure, foliage detail intact;
+  moving traffic differs with timing).
+- Stability: all final-build arms clean. A load-time GPU device-removed failure (0x887A0005, always `5
+  submissions sent ahead of 105/106 lists` during the world-load pipeline burst) occurred three times across
+  repeated launch/exit cycles, including once on the **old v1.0.0 engine + stock replacements** (`old_exe_b`
+  first attempt, kept as `old_exe_b_crash`); it is a pre-existing start-up burst/driver issue, not tied to
+  FAST_FP or the adapted replacements, and stays on the watch list.

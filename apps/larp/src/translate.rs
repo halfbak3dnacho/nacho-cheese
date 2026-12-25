@@ -173,6 +173,7 @@ pub fn run(
     pipelines: bool,
     list: bool,
     jobs: Option<usize>,
+    save_dxil: Option<PathBuf>,
 ) -> Result<()> {
     let paths = crate::default_paths(paths)?;
     // As the layer does, with our replacements (`shader_replace`).
@@ -237,7 +238,7 @@ pub fn run(
                                 .flatten(),
                         };
                         while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                            translate(job, entry.path(), &seen, &mut t, &mut checks);
+                            translate(job, entry.path(), &seen, &mut t, &mut checks, save_dxil.as_deref());
                         }
                         lock(&total).merge(t);
                     });
@@ -323,12 +324,23 @@ pub fn run(
     Ok(())
 }
 
+/// File name of a program saved by `--save-dxil`: `<hash>.<stage>.dxil`, or with the program's
+/// index when one container holds several programs of the same stage (so none overwrites another).
+fn dxil_file_name(hash: &str, stage: &str, index: usize, count: usize) -> String {
+    if count > 1 {
+        format!("{hash}.{stage}.{index}.dxil")
+    } else {
+        format!("{hash}.{stage}.dxil")
+    }
+}
+
 fn translate(
     source: &Source,
     path: &Path,
     seen: &Mutex<HashSet<blake3::Hash>>,
     t: &mut Tally,
     checks: &mut Checks,
+    save_dxil: Option<&Path>,
 ) {
     let example = || format!("{}{}", path.display(), source.label());
     let Some(bytes) = source.bytes() else {
@@ -362,7 +374,7 @@ fn translate(
         Ok(p) => p,
         Err(e) => return t.fail(e.to_string(), example),
     };
-    translate_programs(&container, &hash, programs, &example, t, checks);
+    translate_programs(&container, &hash, programs, &example, t, checks, save_dxil);
 }
 
 fn translate_programs(
@@ -372,13 +384,15 @@ fn translate_programs(
     example: &dyn Fn() -> String,
     t: &mut Tally,
     checks: &mut Checks,
+    save_dxil: Option<&Path>,
 ) {
-    for p in programs {
+    let count = programs.len();
+    for (index, p) in programs.into_iter().enumerate() {
         // A pixel program whose killed lanes go on with their quad and does not translate so:
         // once more with them leaving at the kill, as `emit::translate` does
         // (`structure::without_live_quads`).
         let mut first = Tally { list: t.list, ..Tally::default() };
-        let emitted = translate_program(container, hash, &p, example, &mut first, checks);
+        let emitted = translate_program(container, hash, &p, example, &mut first, checks, save_dxil, index, count);
         let quads = || {
             larp_shader::spill::build(&p).is_ok_and(|q| !structure::live_quad_sources(&q).is_empty())
         };
@@ -387,7 +401,7 @@ fn translate_programs(
             continue;
         }
         let mut again = Tally { list: t.list, ..Tally::default() };
-        if structure::without_live_quads(|| translate_program(container, hash, &p, example, &mut again, checks)) {
+        if structure::without_live_quads(|| translate_program(container, hash, &p, example, &mut again, checks, save_dxil, index, count)) {
             again.live_quads_before += 1;
             if again.list {
                 // (the reason, and where: the example's offset)
@@ -413,6 +427,9 @@ fn translate_program(
     example: &dyn Fn() -> String,
     t: &mut Tally,
     checks: &mut Checks,
+    save_dxil: Option<&Path>,
+    index: usize,
+    count: usize,
 ) -> bool {
     let _zone = larp_tracy::zone!("translate program", "{:?}", p.stage);
     t.programs += 1;
@@ -484,6 +501,17 @@ fn translate_program(
                     Ok(mut shader) => {
                         *counter(t, p.stage, 1) += 1;
                         emitted = true;
+                        if let (Some(dir), Some(stage)) = (save_dxil, shader_replace::stage_name(p.stage)) {
+                            match std::fs::create_dir_all(dir) {
+                                Ok(()) => {
+                                    let path = dir.join(dxil_file_name(hash, stage, index, count));
+                                    if let Err(e) = std::fs::write(&path, &shader.dxil) {
+                                        eprintln!("could not write {}: {e}", path.display());
+                                    }
+                                }
+                                Err(e) => eprintln!("could not create {}: {e}", dir.display()),
+                            }
+                        }
                         // Kills whose killed lanes go on with their quad.
                         let [by_quad, on] = emit::live_quads_lowered();
                         if by_quad + on > 0 {
@@ -848,5 +876,15 @@ mod host_max_wave_tests {
         for value in [None, Some(""), Some("   "), Some("abc"), Some("4294967296")] {
             assert_eq!(host_max_wave_from_env(value), None, "{value:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn dxil_file_name_separates_programs_in_one_container() {
+        assert_eq!(super::dxil_file_name("0123456789abcdef", "compute", 0, 1), "0123456789abcdef.compute.dxil");
+        assert_eq!(super::dxil_file_name("0123456789abcdef", "compute", 1, 2), "0123456789abcdef.compute.1.dxil");
+        assert_eq!(super::dxil_file_name("0123456789abcdef", "pixel", 0, 2), "0123456789abcdef.pixel.0.dxil");
     }
 }

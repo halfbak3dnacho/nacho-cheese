@@ -51,7 +51,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, performance
 /// diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 21] = [
+const RUNTIME_ONLY: [&str; 22] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -73,6 +73,8 @@ const RUNTIME_ONLY: [&str; 21] = [
     "LARP_STACKS",
     "LARP_STACKS_AT_KILL",
     "LARP_TITLE_WATCHDOG",
+    // Canonicalised as the sorted-hash digest in `translation_settings_for`.
+    "LARP_FAST_FP_HASHES",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
@@ -516,6 +518,10 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     hash.update(&float_bits.to_le_bytes());
     hash.update(&[u8::from(larp_shader::emit::host_nvidia())]);
     hash.update(&larp_shader::emit::shader_opt().to_le_bytes());
+    // `LARP_FAST_FP_HASHES` scopes FAST_FP per program: the shader cache keys
+    // each program's membership on its own, while the manifest's blob names
+    // depend on it for every listed program, so its whole list is hashed here.
+    hash.update(&larp_shader::emit::fast_fp_list_digest());
     hash.update(&(larp_shader::SWITCHES.len() as u64).to_le_bytes());
     for name in larp_shader::SWITCHES {
         hash.update(&(name.len() as u64).to_le_bytes());

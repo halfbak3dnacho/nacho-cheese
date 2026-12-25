@@ -3042,6 +3042,13 @@ pub(super) fn early_depth(io: &StageIo, outputs: &[SigElement]) -> bool {
         && !outputs.iter().any(|o| matches!(o.kind, 14 | 17 | 18 | 19 | 20))
 }
 
+/// Whether `f16_bits` may use the one-instruction hardware narrowing for a rounding request:
+/// only nearest-even callers when `FAST_FP` is on; round-toward-zero stays exact (the host
+/// conversion's rounding is implementation-defined).
+pub(crate) fn f16_fast_path(rtz: bool) -> bool {
+    !rtz && super::fast_fp()
+}
+
 impl<'a> Lower<'a> {
     fn new(
         x: &'a Parts<'a>,
@@ -5487,8 +5494,9 @@ impl<'a> Lower<'a> {
     fn max_min(&mut self, max: bool, a: V, b: V) -> V {
         let c = self.cur;
         let r = self.binary(if max { 35 } else { 36 }, a, b);
-        // NVIDIA native FMax/FMin (ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4).
-        if host_float_bits() & 1 != 0 {
+        // Native FMax/FMin (ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4;
+        // also part of the opt-in `FAST_FP` mask).
+        if host_float_bits() & 1 != 0 || super::fast_fp() {
             return r;
         }
         let (ia, ib) = (self.as_int(a), self.as_int(b));
@@ -5649,6 +5657,21 @@ impl<'a> Lower<'a> {
     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
         let c = self.cur;
+        // `LARP_SHADER_OPT` bit 512 (`FAST_FP`, ported from VODKA v0.8.1's
+        // `fast_fp` path): one hardware conversion in place of the software
+        // rounding sequence below (about 50 integer ops per narrowing). The
+        // host conversion's rounding is implementation-defined (D3D permits
+        // toward-zero; DXIL's legacyF32ToF16 is documented as toward-zero and
+        // native NVIDIA does so, while other hosts have been observed to round
+        // to nearest-even), so the round-toward-zero callers (`rtz`, e.g.
+        // `v_cvt_pkrtz_f16_f32`) always keep the exact sequence and only the
+        // nearest-even callers take the opt-in fast path. Its upper 16 bits
+        // are masked off so only the half in the low bits reaches the callers.
+        if super::lower::f16_fast_path(rtz) {
+            let one = self.s.op(c, "legacyF32ToF16", Attr::ReadNone, self.s.t.i32, 130, &[f]);
+            let mask = self.s.m.i32(0xFFFF);
+            return self.s.m.bin(c, Bin::And, one, mask);
+        }
         let x = self.as_int(f);
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
         let (k13, k16, k31) = (k(self, 13), k(self, 16), k(self, 31));

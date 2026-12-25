@@ -157,6 +157,7 @@ fn translation(
             build(),
             larp_shader::emit::host_uses_wave32(),
             larp_shader::emit::differs_by_diagnostics(container),
+            larp_shader::emit::fast_fp_for_container(container),
             &larp_shader::emit::rules_for(container),
             container,
             translate,
@@ -192,26 +193,38 @@ impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Tra
 }
 
 /// The key's bytes before the container: the build, the host wave mode, the
-/// diagnostics mark and the rules.
-const KEYED: usize = 32 + 1 + 1 + 32;
+/// diagnostics mark, whether the program is in `LARP_FAST_FP_HASHES`, and the rules.
+const KEYED: usize = 32 + 1 + 1 + 1 + 32;
 
 /// `diagnostics`: whether this build's translation of the container is one a
 /// build without the diagnostics feature does not make
 /// (`larp_shader::emit::differs_by_diagnostics`). Only those entries are
 /// kept apart: every other translation is the same in both builds, which
-/// share them. `rules`: the digest of the rules by hash that apply to the
-/// container's program (`larp_shader::emit::rules_for`).
+/// share them. `fast_fp`: whether `LARP_FAST_FP_HASHES` names this program
+/// (`larp_shader::emit::fast_fp_for_container`), so a scoped list change
+/// re-translates only the programs whose membership changed. `rules`: the
+/// digest of the rules by hash that apply to the container's program
+/// (`larp_shader::emit::rules_for`).
 fn cached(
     cache: &Cache,
     id: &'static str,
     build: &[u8; 32],
     wave32: bool,
     diagnostics: bool,
+    fast_fp: bool,
     rules: &[u8; 32],
     container: &[u8],
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
 ) -> Result<HostShader, String> {
-    let input = [&build[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], container].concat();
+    let input = [
+        &build[..],
+        &[u8::from(wave32)],
+        &[u8::from(diagnostics)],
+        &[u8::from(fast_fp)],
+        &rules[..],
+        container,
+    ]
+    .concat();
     debug_assert_eq!(input.len(), KEYED + container.len());
     let converter = Translate {
         id,
@@ -503,6 +516,7 @@ fn page_boundary_shader_cache_replays_dispatch() {
             build,
             emit::host_uses_wave32(),
             emit::differs_by_diagnostics(container),
+            emit::fast_fp_for_container(container),
             &emit::rules_for(container),
             container,
             translate,
@@ -569,7 +583,7 @@ fn scoped_rules_invalidation_preserves_unaffected_cache_entries() {
         let misses = AtomicUsize::new(0);
         for (i, &c) in containers.iter().enumerate() {
             let tag = i as u8;
-            let got = cached(&cache, "shader.dxil", &build_digest, true, false, &rules[i], c, |_| {
+            let got = cached(&cache, "shader.dxil", &build_digest, true, false, false, &rules[i], c, |_| {
                 misses.fetch_add(1, Ordering::Relaxed);
                 Ok(stub(tag))
             })
@@ -601,4 +615,57 @@ fn scoped_rules_invalidation_preserves_unaffected_cache_entries() {
     // Aux-only edit leaves both `build_digest` and `rules` unchanged: 0 misses.
     assert_eq!(run_pass(&base_rules), 0);
     std::fs::remove_dir_all(dir).expect("remove test scoped cache");
+}
+
+#[cfg(test)]
+#[test]
+fn fast_fp_flag_separates_shader_cache_entries() {
+    use std::sync::atomic::AtomicUsize;
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("larp-shader-fastfp-{}-{unique}", std::process::id()));
+    let cache = Cache::open(&dir).expect("open fast_fp cache");
+    let stub = |tag: u8| -> HostShader {
+        HostShader {
+            stage: HwStage::Cs,
+            dxil: vec![0x44, 0x58, 0x42, 0x43, tag],
+            user_data: Vec::new(),
+            samplers: Vec::new(),
+            static_samplers: Vec::new(),
+            root_cbvs: Vec::new(),
+            root_srvs: Vec::new(),
+            root_uavs: Vec::new(),
+            promoted_cbvs: Vec::new(),
+            root_indexed_views: Vec::new(),
+            half_views: Vec::new(),
+            half_accesses: 0,
+            lds_meetings: [0, 0],
+            constant_reads: Vec::new(),
+            slot_views: Vec::new(),
+        }
+    };
+    let build = [0xAAu8; 32];
+    let rules = [0u8; 32];
+    let container = b"fast-fp-container";
+    let run = |fast_fp: bool, tag: u8| -> (Vec<u8>, usize) {
+        let misses = AtomicUsize::new(0);
+        let got = cached(&cache, "shader.dxil", &build, true, false, fast_fp, &rules, container, |_| {
+            misses.fetch_add(1, Ordering::Relaxed);
+            Ok(stub(tag))
+        })
+        .expect("cached lookup");
+        (got.dxil, misses.load(Ordering::Relaxed))
+    };
+    assert_eq!(run(false, 1), (vec![0x44, 0x58, 0x42, 0x43, 1], 1));
+    assert_eq!(run(false, 1), (vec![0x44, 0x58, 0x42, 0x43, 1], 0));
+    assert_eq!(
+        run(true, 2),
+        (vec![0x44, 0x58, 0x42, 0x43, 2], 1),
+        "fast_fp=true must not reuse the fast_fp=false entry"
+    );
+    assert_eq!(run(true, 2), (vec![0x44, 0x58, 0x42, 0x43, 2], 0));
+    assert_eq!(run(false, 1), (vec![0x44, 0x58, 0x42, 0x43, 1], 0));
+    std::fs::remove_dir_all(dir).expect("remove test fast_fp cache");
 }

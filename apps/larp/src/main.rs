@@ -135,6 +135,12 @@ enum Command {
         /// Worker threads (default: every logical core).
         #[arg(long)]
         jobs: Option<std::num::NonZeroUsize>,
+        /// Write each emitted program's DXIL to `<DIR>/<hash>.<stage>.dxil`
+        /// (`<hash>.<stage>.<index>.dxil` when one container holds several
+        /// programs of a stage), for inspecting a translation and writing a
+        /// replacement.
+        #[arg(long, value_name = "DIR")]
+        save_dxil: Option<PathBuf>,
     },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
@@ -278,13 +284,21 @@ fn main() -> Result<()> {
             pipelines,
             list,
             jobs,
+            save_dxil,
         } => {
             // `LARP_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             // there, with the end of the title's slots that follows from it.
             if let Some(n) = view_limit_from_env(std::env::var("LARP_VIEW_LIMIT").ok().as_deref()) {
                 larp_hle::translate_as_host(n);
             }
-            translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get))
+            translate::run(
+                paths,
+                validate,
+                pipelines,
+                list,
+                jobs.map(std::num::NonZeroUsize::get),
+                save_dxil,
+            )
         }
         Command::Run {
             exe,
@@ -558,6 +572,15 @@ fn translate_requires_a_positive_worker_count() {
     assert_eq!(zero.err().unwrap().kind(), clap::error::ErrorKind::ValueValidation);
     assert!(Cli::try_parse_from(["larp", "translate", "--jobs", "1"]).is_ok());
     assert!(Cli::try_parse_from(["larp", "translate"]).is_ok());
+}
+
+#[test]
+fn translate_save_dxil_takes_a_directory() {
+    let cli = Cli::try_parse_from(["larp", "translate", "--save-dxil", "out", "game"]).unwrap();
+    match cli.command {
+        Command::Translate { save_dxil, .. } => assert_eq!(save_dxil, Some(PathBuf::from("out"))),
+        _ => panic!("expected translate"),
+    }
 }
 
 /// Paths given on the command line, or the game directory (`LARP_GAME_DIR`).

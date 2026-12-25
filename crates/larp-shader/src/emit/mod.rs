@@ -102,7 +102,7 @@ mod bitcode;
 #[cfg(test)]
 mod buffer_tests;
 pub(crate) mod by_hash;
-pub use by_hash::{code_key, rules_for};
+pub use by_hash::{code_key, fast_fp_for_container, rules_for};
 pub mod sites;
 mod container;
 mod counted;
@@ -258,12 +258,21 @@ pub fn join_edges() -> bool {
     *ON.get_or_init(|| windows_switch("LARP_JOIN_EDGES"))
 }
 
+/// `LARP_SHADER_OPT` bit 512: fast float lowering: 16-bit float narrowing for nearest-even callers
+/// becomes the hardware `legacyF32ToF16` operation instead of the bit-exact software sequence
+/// (round-toward-zero callers stay exact: the hardware conversion's rounding is
+/// implementation-defined), and `v_max_f32`/`v_min_f32` use native DXIL `FMax`/`FMin` directly
+/// (dropping the signed-zero fix-up). Part of [`shader_opt`], so the shader cache and translation
+/// identity key on it. Not in the default pass mask; when this bit is unset, the default-on
+/// [`DEFAULT_FAST_FP_HASHES`] / `LARP_FAST_FP_HASHES` list scopes it.
+pub const FAST_FP: u32 = 512;
+
 /// The clean-up passes that run over a translated program before it is
 /// written (`bitcode::opt`): a set of that module's pass bits. Every pass
 /// is exact, so the switch is for telling a translator fault from a
 /// clean-up fault, and for measuring what the clean-up is worth.
 /// `LARP_SHADER_OPT`:
-/// - unset: every pass.
+/// - unset: every exact pass.
 /// - `0`: none (the module as the lowering made it).
 /// - a number (decimal or `0x` hex): those passes; 1 dead code, 2 constants
 ///   and identities, 4 one instruction for one value, 8 what a branch taken
@@ -271,13 +280,110 @@ pub fn join_edges() -> bool {
 ///   32 a first-lane read of two host waves without the round that asks
 ///   which half has a lane (where every lane has one).
 ///   64 one read for one place of a buffer the program cannot change,
-///   over the blocks above it.
+///   over the blocks above it. 512 [`FAST_FP`] adds the opt-in fast float
+///   lowering (hardware f16 narrowing, native FMax/FMin).
 ///
 /// Part of the translation: the shader cache keys on it (`larp-gpu`'s
 /// does).
 pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *PASSES.get_or_init(|| parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref()))
+}
+
+/// `LARP_FAST_FP_HASHES`: comma- or whitespace-separated 16-hex program
+/// hashes that get [`FAST_FP`] on their own (a scoped trial without
+/// re-translating and recompiling every program).
+fn parse_fast_fp_hashes(value: Option<&str>) -> Vec<u64> {
+    value.map_or_else(Vec::new, |v| {
+        v.split(|c: char| c == ',' || c.is_whitespace())
+            .filter_map(|s| {
+                let s = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
+                (s.len() == 16).then(|| u64::from_str_radix(s, 16).ok()).flatten()
+            })
+            .collect()
+    })
+}
+
+/// Hot programs whose `FAST_FP` lowering (hardware `legacyF32ToF16` f16 narrowing, which rounds
+/// toward zero, and native `FMax`/`FMin`) is on by default: the 39 hot hashes at the daytime
+/// traffic view whose translated DXIL shrinks 2-66% with it (docs/performance-notes.md).
+/// `LARP_FAST_FP_HASHES` overrides the set; `0`/`off`/`none` turns it off.
+pub const DEFAULT_FAST_FP_HASHES: &str = concat!(
+    "659fe9cae59dbd88,59b1ba494f18c894,7115e46a79c78f98,4a399c417a239bc8,",
+    "3d002bca51069e01,f753697c1c03772b,0a2ea81ca59d6510,43fc2af1f70920f1,",
+    "d9fcb8a4425fc59b,c962201cddbdd7dd,fd46520032208bed,a6e15c9b7799fbf5,",
+    "bc6ca78d5425c179,74d016634e50b80e,2af15279e972b948,e5e9af2bbd2c006a,",
+    "a6a6702e5c2a8ba9,6318f669e4f17d65,19acd330dacc8f32,df4b2c7798c14c90,",
+    "b3d05023ed08e15e,34fb51b8a0312e82,8866d7d19733564c,a53a7977fe762268,",
+    "4cde906781d9b043,398971d1222d8f95,76cf21306691cd0c,89069e131eabee03,",
+    "2dc364df5d3278b8,939cfeb940ab3530,43fba4644854c38e,940c2635dc1312f4,",
+    "d4f7cbbbf181e452,a9a0b814cd938ec0,de41d84ca748cc29,1cd9bc634417a981,",
+    "8cb27ccf2d50c606,f41ec9d9437c021c,60aa3af524b8e3d4",
+);
+
+/// The hashes named by `LARP_FAST_FP_HASHES` (parsed once): unset, empty, `default`, or a value
+/// that names no valid 16-hex hash falls back to [`DEFAULT_FAST_FP_HASHES`]; `0`/`off`/`false`/
+/// `no`/`none` is empty; anything else is the given list.
+fn fast_fp_hashes() -> &'static [u64] {
+    static HASHES: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+    HASHES.get_or_init(|| match std::env::var("LARP_FAST_FP_HASHES") {
+        Err(_) => parse_fast_fp_hashes(Some(DEFAULT_FAST_FP_HASHES)),
+        Ok(value) => {
+            let t = value.trim();
+            if t.is_empty() || t.eq_ignore_ascii_case("default") {
+                parse_fast_fp_hashes(Some(DEFAULT_FAST_FP_HASHES))
+            } else if matches!(t.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no" | "none") {
+                Vec::new()
+            } else {
+                let parsed = parse_fast_fp_hashes(Some(value.as_str()));
+                if parsed.is_empty() {
+                    parse_fast_fp_hashes(Some(DEFAULT_FAST_FP_HASHES))
+                } else {
+                    parsed
+                }
+            }
+        }
+    })
+}
+
+/// Whether `hash` (a program's 16-hex container hash as `u64`) is named by
+/// `LARP_FAST_FP_HASHES`.
+pub fn fast_fp_selected(hash: u64) -> bool {
+    hash != 0 && fast_fp_hashes().contains(&hash)
+}
+
+/// A 32-byte digest of the `LARP_FAST_FP_HASHES` set (sorted, deduplicated),
+/// for identities that cannot key per program (the warm manifest).
+pub fn fast_fp_list_digest() -> [u8; 32] {
+    let mut hashes = fast_fp_hashes().to_vec();
+    hashes.retain(|&h| h != 0);
+    hashes.sort_unstable();
+    hashes.dedup();
+    let mut h = blake3::Hasher::new();
+    for hash in hashes {
+        h.update(&hash.to_le_bytes());
+    }
+    *h.finalize().as_bytes()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test override for [`fast_fp`]: `Some(on)` answers for this thread.
+    pub(crate) static TEST_FAST_FP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the fast float lowering runs for the program being emitted:
+/// [`FAST_FP`] in `LARP_SHADER_OPT` (every program), or the current
+/// program's hash is in `LARP_FAST_FP_HASHES` (default: the hot list).
+pub fn fast_fp() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_FAST_FP.with(|c| c.get()) {
+        return on;
+    }
+    if shader_opt() & FAST_FP != 0 {
+        return true;
+    }
+    fast_fp_selected(by_hash::current_hash())
 }
 
 /// Whether pixel-shader discard calls are deferred to a unified exit block.
@@ -304,7 +410,54 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
             Some(hex) => u32::from_str_radix(hex, 16).ok(),
             None => v.parse().ok(),
         });
-    parsed.map_or(bitcode::opt::ALL, |n| n & bitcode::opt::ALL)
+    parsed.map_or(bitcode::opt::ALL, |n| n & (bitcode::opt::ALL | FAST_FP))
+}
+
+#[cfg(test)]
+mod shader_opt_tests {
+    use super::{FAST_FP, parse_shader_opt};
+
+    #[test]
+    fn fast_fp_is_opt_in_and_survives_the_mask() {
+        assert_eq!(parse_shader_opt(None), super::bitcode::opt::ALL);
+        assert_eq!(parse_shader_opt(Some("0")), 0);
+        assert_eq!(parse_shader_opt(Some("512")), FAST_FP);
+        assert_eq!(parse_shader_opt(Some("0x200")), FAST_FP);
+        assert_eq!(parse_shader_opt(Some("639")), super::bitcode::opt::ALL | FAST_FP);
+        assert_eq!(parse_shader_opt(Some("bogus")), super::bitcode::opt::ALL);
+    }
+
+    #[test]
+    fn default_fast_fp_list_is_39_unique_valid_hashes() {
+        let list = super::parse_fast_fp_hashes(Some(super::DEFAULT_FAST_FP_HASHES));
+        assert_eq!(list.len(), 39);
+        assert!(list.iter().all(|&h| h != 0));
+        let mut sorted = list.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 39);
+    }
+
+    #[test]
+    fn f16_fast_path_keeps_round_toward_zero_exact() {
+        let prev = super::TEST_FAST_FP.with(|c| c.replace(Some(true)));
+        assert!(crate::emit::lower::f16_fast_path(false), "nearest-even takes FAST_FP when on");
+        assert!(!crate::emit::lower::f16_fast_path(true), "round-toward-zero stays exact");
+        super::TEST_FAST_FP.with(|c| c.set(Some(false)));
+        assert!(!crate::emit::lower::f16_fast_path(false));
+        super::TEST_FAST_FP.with(|c| c.set(prev));
+    }
+
+    #[test]
+    fn fast_fp_hashes_parse_and_ignore_invalid_entries() {
+        use super::parse_fast_fp_hashes;
+        assert!(parse_fast_fp_hashes(None).is_empty());
+        assert!(parse_fast_fp_hashes(Some("  ")).is_empty());
+        assert_eq!(
+            parse_fast_fp_hashes(Some("659fe9cae59dbd88, 0xDEADBEEFCAFEBABE bogus 1234")),
+            vec![0x659fe9cae59d_bd88, 0xdead_beef_cafe_babe]
+        );
+    }
 }
 
 /// `LARP_SHADER_LOOP_LIMIT`'s value; the default when it is unset,

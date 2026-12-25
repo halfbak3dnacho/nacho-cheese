@@ -508,6 +508,13 @@ pub(super) fn tag13_gate(program: &crate::native::NativeProgram, host_wave32: bo
         )
 }
 
+/// Whether the program `container` holds is named by `LARP_FAST_FP_HASHES`
+/// (its 16-hex hash is the container hash [`hash`]); per-program shader
+/// cache keying.
+pub fn fast_fp_for_container(container: &[u8]) -> bool {
+    Container::parse(container).ok().is_some_and(|c| super::fast_fp_selected(hash(&c)))
+}
+
 /// The rules by hash and optional subsystem sources that apply to `container`,
 /// as one digest (tags 1–7 for rules/tables, and tags 11–17 for scoped
 /// subsystems: `rayquery.rs` + `sites/plan.rs` for `sites`, `alike.rs` for
