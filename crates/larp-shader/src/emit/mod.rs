@@ -305,7 +305,7 @@ fn parse_fast_fp_hashes(value: Option<&str>) -> Vec<u64> {
 }
 
 /// Hot programs whose `FAST_FP` lowering (hardware `legacyF32ToF16` f16 narrowing, which rounds
-/// toward zero, and native `FMax`/`FMin`) is on by default: the 39 hot hashes at the daytime
+/// toward zero, and native `FMax`/`FMin`) is on by default: the 40 hot hashes at the daytime
 /// traffic view whose translated DXIL shrinks 2-66% with it (docs/performance-notes.md).
 /// `LARP_FAST_FP_HASHES` overrides the set; `0`/`off`/`none` turns it off.
 pub const DEFAULT_FAST_FP_HASHES: &str = concat!(
@@ -318,7 +318,7 @@ pub const DEFAULT_FAST_FP_HASHES: &str = concat!(
     "4cde906781d9b043,398971d1222d8f95,76cf21306691cd0c,89069e131eabee03,",
     "2dc364df5d3278b8,939cfeb940ab3530,43fba4644854c38e,940c2635dc1312f4,",
     "d4f7cbbbf181e452,a9a0b814cd938ec0,de41d84ca748cc29,1cd9bc634417a981,",
-    "8cb27ccf2d50c606,f41ec9d9437c021c,60aa3af524b8e3d4",
+    "8cb27ccf2d50c606,f41ec9d9437c021c,60aa3af524b8e3d4,f8425d3c03df62a0",
 );
 
 /// The hashes named by `LARP_FAST_FP_HASHES` (parsed once): unset, empty, `default`, or a value
@@ -428,14 +428,14 @@ mod shader_opt_tests {
     }
 
     #[test]
-    fn default_fast_fp_list_is_39_unique_valid_hashes() {
+    fn default_fast_fp_list_is_40_unique_valid_hashes() {
         let list = super::parse_fast_fp_hashes(Some(super::DEFAULT_FAST_FP_HASHES));
-        assert_eq!(list.len(), 39);
+        assert_eq!(list.len(), 40);
         assert!(list.iter().all(|&h| h != 0));
         let mut sorted = list.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), 39);
+        assert_eq!(sorted.len(), 40);
     }
 
     #[test]
@@ -457,6 +457,80 @@ mod shader_opt_tests {
             parse_fast_fp_hashes(Some("659fe9cae59dbd88, 0xDEADBEEFCAFEBABE bogus 1234")),
             vec![0x659fe9cae59d_bd88, 0xdead_beef_cafe_babe]
         );
+    }
+
+    // Bit-exact f16 short form (ported from larp-more-better v0.8.1 `emit/f16native.rs`,
+    // GPL-3.0-or-later) against the longer emulation it replaces, for both roundings.
+    fn f16_emulated_model(x: u32, rtz: bool) -> u32 {
+        let sign = (x >> 16) & 0x8000;
+        let a = x & 0x7FFF_FFFF;
+        let rebased = a.wrapping_sub(0x3800_0000);
+        let normal = if rtz {
+            rebased >> 13
+        } else {
+            let lsb = (rebased >> 13) & 1;
+            rebased.wrapping_add(0xFFF).wrapping_add(lsb) >> 13
+        };
+        let (inf, big) = (0x7C00, if rtz { 0x7BFF } else { 0x7C00 });
+        let normal = if normal >= inf { big } else { normal };
+        let normal = if a == 0x7F80_0000 { inf } else { normal };
+        let e = a >> 23;
+        let s = 126u32.wrapping_sub(e).min(31);
+        let mant = if e == 0 { 0 } else { (a & 0x7F_FFFF) | 0x80_0000 };
+        let q = mant.wrapping_shr(s);
+        let den = if rtz {
+            q
+        } else {
+            let s1 = s.wrapping_sub(1);
+            let half = mant.wrapping_shr(s1) & 1;
+            let rest = u32::from(mant & 1u32.wrapping_shl(s1).wrapping_sub(1) != 0);
+            q.wrapping_add(half & (rest | (q & 1)))
+        };
+        let r = if a < 0x3880_0000 { den } else { normal };
+        let r = if a > 0x7F80_0000 { ((a >> 13) & 0x3FF) | 0x7E00 } else { r };
+        r | sign
+    }
+
+    fn f16_short_model(x: u32, rtz: bool) -> u32 {
+        let sign = (x >> 16) & 0x8000;
+        let a = x & 0x7FFF_FFFF;
+        let rebased = a.wrapping_sub(0x3800_0000);
+        let normal = if rtz {
+            rebased >> 13
+        } else {
+            let lsb = (rebased >> 13) & 1;
+            rebased.wrapping_add(0xFFF).wrapping_add(lsb) >> 13
+        };
+        let over = normal >= 0x7C00;
+        let normal = if rtz {
+            let big = if over { 0x7BFF } else { normal };
+            if a == 0x7F80_0000 { 0x7C00 } else { big }
+        } else if over {
+            0x7C00
+        } else {
+            normal
+        };
+        let f = f32::from_bits(a.wrapping_add(0x0C00_0000));
+        let f = if rtz { f.trunc() } else { f.round_ties_even() };
+        let den = f as u32;
+        let r = if a < 0x3880_0000 { den } else { normal };
+        let r = if a > 0x7F80_0000 { ((a >> 13) & 0x3FF) | 0x7E00 } else { r };
+        r | sign
+    }
+
+    #[test]
+    fn f16_short_model_matches_the_emulation() {
+        let below = (0..0x3900_0000u32).step_by(7919);
+        let around = 0x387F_0000..0x3881_0000u32;
+        let spread = (0..=u32::MAX).step_by(65_537);
+        let specials = [0x7F80_0000, 0x7F80_0001, 0x7FC0_0000, 0x477F_E000, 0x477F_F000, 0x4780_0000, 0x3380_0000, 0x3380_0001];
+        for x in below.chain(around.step_by(3)).chain(spread).chain(specials) {
+            for x in [x, x | 0x8000_0000] {
+                for rtz in [false, true] {
+                    assert_eq!(f16_short_model(x, rtz), f16_emulated_model(x, rtz), "{x:#010x} rtz={rtz}");
+                }
+            }
+        }
     }
 }
 

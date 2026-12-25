@@ -20,6 +20,7 @@
 
 mod extra;
 mod file;
+mod lab;
 mod look;
 mod menu;
 pub mod recommend;

@@ -24,6 +24,7 @@ use larp_game::settings::{Page, When};
 use crate::modules::gameinput::mouse;
 
 use super::State;
+use super::lab;
 use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
 
 /// Where the cursor is in the new look.
@@ -47,6 +48,9 @@ pub(super) struct Place {
     pub(super) drag: Option<Drag>,
     /// The mouse's left button as last read (rising edges are clicks).
     pub(super) button_down: bool,
+    /// The last benchmark result already written to `logs` and noted:
+    /// an id from `larp_gpu::overlay::perf::benchmark_last`.
+    pub(super) bench_seen: u64,
 }
 
 /// Where the mouse pointer is, in the 1920 x 1080 reference.
@@ -90,6 +94,16 @@ pub(super) enum Item {
     Restart,
     /// Keyboard driving.
     KeyboardDriving,
+    /// Runs the 10-second frame-time benchmark (`larp_gpu::overlay::perf`).
+    Bench,
+    /// Writes the layer diagnostics report under `logs\`.
+    Diag,
+    /// A Nacho Lab live performance profile button (`lab::PROFILE_KEYS` index).
+    Profile(usize),
+    /// Puts back the settings captured before the first profile was applied.
+    ProfileRestore,
+    /// The opt-in switch that shows the Nacho Lab and untested Advanced tabs at once.
+    Lab,
     /// Closes the game as a window close does: the title is suspended (and
     /// saves) first.
     Exit,
@@ -122,7 +136,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ),
             ("look.section.language", &["language"]),
             ("look.section.weather", &["weather_fix"]),
-            ("look.section.menu", &["*style", "*see", "*text", "*export", "*import", "*recommend", "*restart"]),
+            ("look.section.menu", &["*style", "*see", "*text", "*export", "*import", "*recommend", "*lab", "*restart"]),
         ],
     ),
     (
@@ -170,6 +184,28 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.memory",
         &[("look.section.memory", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv"])],
+    ),
+    (
+        "look.tab.lab",
+        &[
+            (
+                "look.section.profiles",
+                &[
+                    "*profile0",
+                    "*profile1",
+                    "*profile2",
+                    "*profile3",
+                    "*profile4",
+                    "*profile5",
+                    "*profile6",
+                    "*profile7",
+                    "*profile8",
+                    "*profile9",
+                    "*profilerestore",
+                ],
+            ),
+            ("look.section.bench", &["*bench", "*diag"]),
+        ],
     ),
 ];
 
@@ -235,6 +271,21 @@ fn tabs(s: &State) -> Vec<Tab> {
                             if k == "*import" {
                                 return Some(Item::Import);
                             }
+                            if k == "*bench" {
+                                return Some(Item::Bench);
+                            }
+                            if k == "*diag" {
+                                return Some(Item::Diag);
+                            }
+                            if k == "*lab" {
+                                return Some(Item::Lab);
+                            }
+                            if k == "*profilerestore" {
+                                return Some(Item::ProfileRestore);
+                            }
+                            if let Some(n) = k.strip_prefix("*profile") {
+                                return n.parse::<usize>().ok().filter(|&n| n < lab::PROFILE_COUNT).map(Item::Profile);
+                            }
                             if k == "*keyboard_driving" {
                                 return Some(Item::KeyboardDriving);
                             }
@@ -246,6 +297,11 @@ fn tabs(s: &State) -> Vec<Tab> {
                             }
                             let o = find(k).filter(|&o| s.opts[o].def.page == Page::Picture)?;
                             placed[o] = true;
+                            // Sync interval is a developer setting (it took the title down on a frame reset):
+                            // its row appears only while the Lab switch is on.
+                            if k == "sync_interval" && !lab::enabled(s) {
+                                return None;
+                            }
                             Some(Item::Opt(o))
                         })
                         .collect(),
@@ -290,6 +346,11 @@ fn tabs(s: &State) -> Vec<Tab> {
         t.sections.retain(|s| !s.items.is_empty());
     }
     tabs.retain(|t| !t.sections.is_empty());
+    // Developer / untested options are opt-in: without the Lab switch (or LARP_MENU_LAB) the lab and the
+    // untested "Advanced" tab stay hidden.
+    if !lab::enabled(s) {
+        tabs.retain(|t| t.name != "look.tab.lab" && t.name != "look.tab.advanced");
+    }
     // The Exit tab is last: a page of its own, with one row that ends the game.
     tabs.push(Tab {
         name: "look.tab.exit",
@@ -323,6 +384,7 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
         Item::See => Some((menu::SEES.len(), menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(0))),
         Item::Console if !menu::console_fixed() => Some((2, usize::from(menu::series_s(s)))),
         Item::KeyboardDriving => Some((2, usize::from(mouse::keyboard_driving_wanted()))),
+        Item::Lab => Some((2, usize::from(lab::enabled(s)))),
         _ => None,
     }
 }
@@ -373,7 +435,9 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
-        Item::Restart | Item::Exit | Item::Export | Item::Import | Item::Recommend => {}
+        Item::Lab => lab::set_switch(s, to != 0),
+        Item::Restart | Item::Exit | Item::Export | Item::Import | Item::Recommend | Item::Bench | Item::Diag
+        | Item::Profile(_) | Item::ProfileRestore => {}
     }
 }
 
@@ -471,6 +535,30 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     crate::modules::lifecycle::exit_game();
                 }
             }
+            Some(Item::Bench) => {
+                if act & CONFIRM != 0 {
+                    larp_gpu::overlay::perf::benchmark_start(10.0);
+                    s.menu.note = Some(t("look.bench.started").to_owned());
+                }
+            }
+            Some(Item::Diag) => {
+                if act & CONFIRM != 0 {
+                    s.menu.note = Some(match write_diagnostics(s) {
+                        Ok(path) => format!("{} {}", t("look.diag.saved"), path.display()),
+                        Err(e) => format!("{} {e}", t("look.diag.failed")),
+                    });
+                }
+            }
+            Some(&Item::Profile(i)) => {
+                if act & CONFIRM != 0 {
+                    lab::apply(s, i);
+                }
+            }
+            Some(&Item::ProfileRestore) => {
+                if act & CONFIRM != 0 {
+                    lab::restore(s);
+                }
+            }
             Some(Item::Style) => {
                 if act & RESET == 0 || menu::classic(s) {
                     menu::switch_style(s);
@@ -553,6 +641,9 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 if to != now {
                     menu::set_keyboard_driving(s, to != 0);
                 }
+            }
+            Some(Item::Lab) => {
+                lab::toggle(s);
             }
             Some(&Item::Opt(o)) => match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
                 Some(var) => s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var])),
@@ -957,6 +1048,70 @@ fn view(s: &mut State) -> View {
                     dim: false,
                     pending: false,
                 },
+                Item::Bench => {
+                    let value = if let Some((elapsed, total)) = larp_gpu::overlay::perf::benchmark_running() {
+                        format!("{elapsed:.1} / {total:.1} s")
+                    } else if let Some((_, r)) = larp_gpu::overlay::perf::benchmark_last() {
+                        format!(
+                            "{:.1} fps  ·  1% {:.1}  ·  0.1% {:.1}",
+                            r.fps_mean,
+                            fps_of_ms(r.ms_1pct_low),
+                            fps_of_ms(r.ms_0p1pct_low)
+                        )
+                    } else {
+                        t("look.bench.ready").to_owned()
+                    };
+                    Line::Row {
+                        label: t("look.bench.label").to_owned(),
+                        value: value.clone(),
+                        values: vec![value],
+                        control: Control::Choice,
+                        dim: false,
+                        pending: false,
+                    }
+                }
+                Item::Diag => Line::Row {
+                    label: t("look.diag.label").to_owned(),
+                    value: t("look.diag.value").to_owned(),
+                    values: vec![t("look.diag.value").to_owned()],
+                    control: Control::Choice,
+                    dim: false,
+                    pending: false,
+                },
+                Item::Lab => {
+                    let on = lab::enabled(s);
+                    Line::Row {
+                        label: t("look.lab.switch.label").to_owned(),
+                        value: t(if on { "menu.choice.on" } else { "menu.choice.off" }).to_owned(),
+                        values: vec![t("menu.choice.off").to_owned(), t("menu.choice.on").to_owned()],
+                        control: Control::Switch(on),
+                        dim: false,
+                        pending: false,
+                    }
+                }
+                Item::Profile(i) => {
+                    let active = lab::active(s, i);
+                    let value = t(if active { "look.profile.active" } else { "look.profile.apply" }).to_owned();
+                    Line::Row {
+                        label: lab::label(i),
+                        value: value.clone(),
+                        values: vec![value],
+                        control: Control::Choice,
+                        dim: false,
+                        pending: false,
+                    }
+                }
+                Item::ProfileRestore => {
+                    let value = t("look.profile.restore.value").to_owned();
+                    Line::Row {
+                        label: t("look.profile.restore.label").to_owned(),
+                        value: value.clone(),
+                        values: vec![value],
+                        control: Control::Choice,
+                        dim: !lab::backup_available(s),
+                        pending: false,
+                    }
+                }
                 Item::KeyboardDriving => {
                     let on = mouse::keyboard_driving_wanted();
                     // (Never pending a restart: it applies at once, or this build does not have it.)
@@ -1133,6 +1288,65 @@ fn view(s: &mut State) -> View {
             t("look.exit.about").to_owned(),
             Vec::new(),
             Vec::new(),
+        ),
+        Some(Item::Bench) => {
+            let mut notes = Vec::new();
+            if let Some((elapsed, total)) = larp_gpu::overlay::perf::benchmark_running() {
+                notes.push(format!("{} {elapsed:.1} / {total:.1} s", t("look.bench.progress")));
+            } else if let Some((_, r)) = larp_gpu::overlay::perf::benchmark_last() {
+                notes.push(format!("{:.2} fps  ·  {:.2} ms mean  ·  {:.2} ms median", r.fps_mean, r.ms_mean, r.ms_median));
+                if let (Some(a), Some(b)) = (r.ms_1pct_low, r.ms_0p1pct_low) {
+                    notes.push(format!(
+                        "1% low {:.1} fps ({:.2} ms)  ·  0.1% low {:.1} fps ({:.2} ms)",
+                        1000.0 / a,
+                        a,
+                        1000.0 / b,
+                        b
+                    ));
+                }
+                notes.push(format!("longest {:.2} ms  ·  {} frames / {:.1} s", r.ms_max, r.frames, r.seconds));
+                notes.push(t("look.bench.saved_hint").to_owned());
+            } else {
+                notes.push(t("look.bench.none").to_owned());
+            }
+            (t("look.bench.label").to_owned(), t("look.bench.about").to_owned(), Vec::new(), notes)
+        }
+        Some(Item::Diag) => (
+            t("look.diag.label").to_owned(),
+            t("look.diag.about").to_owned(),
+            Vec::new(),
+            vec![t("look.diag.effect").to_owned()],
+        ),
+        Some(Item::Lab) => {
+            let on = lab::enabled(s);
+            (
+                t("look.lab.switch.label").to_owned(),
+                t("look.lab.switch.about").to_owned(),
+                vec![
+                    (t("menu.choice.off").to_owned(), !on),
+                    (t("menu.choice.on").to_owned(), on),
+                ],
+                Vec::new(),
+            )
+        }
+        Some(&Item::Profile(i)) => (
+            lab::label(i),
+            lab::about(i),
+            Vec::new(),
+            vec![
+                larp_core::i18n::format("look.profile.changes", &[&lab::targets(i).len()]),
+                t("look.profile.about").to_owned(),
+            ],
+        ),
+        Some(&Item::ProfileRestore) => (
+            t("look.profile.restore.label").to_owned(),
+            t("look.profile.restore.about").to_owned(),
+            Vec::new(),
+            if lab::backup_available(s) {
+                vec![t("look.profile.restore.ready").to_owned()]
+            } else {
+                Vec::new()
+            },
         ),
         Some(Item::KeyboardDriving) => (
             t("controls.keyboard_driving.label").to_owned(),
@@ -1407,12 +1621,124 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
     }
 }
 
+/// Frame rate from a frame time in ms (0 when none).
+fn fps_of_ms(ms: Option<f32>) -> f32 {
+    ms.filter(|m| *m > 0.0).map_or(0.0, |m| 1000.0 / m)
+}
+
+/// The package's `logs` folder: `settings.ini` lives in `<root>/data/<title>/`, so its
+/// third parent is the package root. Falls back to `logs` beside the working directory.
+fn logs_dir(s: &State) -> std::path::PathBuf {
+    s.path
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .map(|root| root.join("logs"))
+        .unwrap_or_else(|| std::path::PathBuf::from("logs"))
+}
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn env_lines() -> Vec<String> {
+    let mut vars: Vec<(String, String)> = std::env::vars().filter(|(k, _)| k.starts_with("LARP_")).collect();
+    vars.sort();
+    vars.into_iter().map(|(k, v)| format!("{k}={v}")).collect()
+}
+
+fn bench_text(r: &larp_gpu::overlay::perf::BenchmarkResult) -> String {
+    let mut text = String::new();
+    text.push_str("Nacho Cheese benchmark\n");
+    text.push_str(&format!("unix time: {}\n", unix_secs()));
+    text.push_str(&format!("requested/measured seconds: {:.2}\n", r.seconds));
+    text.push_str(&format!("frames: {}\n", r.frames));
+    text.push_str(&format!("fps mean: {:.2}\n", r.fps_mean));
+    text.push_str(&format!("ms mean: {:.3}\n", r.ms_mean));
+    text.push_str(&format!("ms median: {:.3}\n", r.ms_median));
+    if let (Some(one), Some(tenth)) = (r.ms_1pct_low, r.ms_0p1pct_low) {
+        text.push_str(&format!("1% low: {:.2} fps ({:.3} ms)\n", 1000.0 / one, one));
+        text.push_str(&format!("0.1% low: {:.2} fps ({:.3} ms)\n", 1000.0 / tenth, tenth));
+    }
+    text.push_str(&format!("longest frame: {:.3} ms\n", r.ms_max));
+    text.push_str("\nLARP_* environment:\n");
+    for line in env_lines() {
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text
+}
+
+fn write_benchmark(s: &State, r: &larp_gpu::overlay::perf::BenchmarkResult) -> std::io::Result<std::path::PathBuf> {
+    let dir = logs_dir(s);
+    std::fs::create_dir_all(&dir)?;
+    let text = bench_text(r);
+    let path = dir.join(format!("benchmark-{}.txt", unix_secs()));
+    std::fs::write(&path, &text)?;
+    let _ = std::fs::write(dir.join("nacho-benchmark.txt"), &text);
+    Ok(path)
+}
+
+fn write_diagnostics(s: &State) -> std::io::Result<std::path::PathBuf> {
+    let dir = logs_dir(s);
+    std::fs::create_dir_all(&dir)?;
+    let mut text = String::from("Nacho Cheese diagnostics\n");
+    text.push_str(&format!("unix time: {}\n", unix_secs()));
+    if let Ok(exe) = std::env::current_exe() {
+        text.push_str(&format!("executable: {}\n", exe.display()));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        text.push_str(&format!("working directory: {}\n", cwd.display()));
+    }
+    let [replaced, refused, untranslated] = larp_gpu::shader_replace::counts();
+    text.push_str(&format!(
+        "shader replacements since start: replaced {replaced}, refused {refused}, files for programs that do not translate {untranslated}\n"
+    ));
+    text.push_str("\nLARP_* environment:\n");
+    for line in env_lines() {
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text.push_str("\nlast benchmark:\n");
+    match larp_gpu::overlay::perf::benchmark_last() {
+        Some((_, r)) => text.push_str(&bench_text(&r)),
+        None => text.push_str("none this run\n"),
+    }
+    text.push_str(&format!("\nsettings.ini ({}) - read verbatim as text:\n", s.path.display()));
+    match std::fs::read(&s.path) {
+        Ok(bytes) => text.push_str(&String::from_utf8_lossy(&bytes)),
+        Err(e) => text.push_str(&format!("could not read: {e}\n")),
+    }
+    let path = dir.join("nacho-diagnostics.txt");
+    std::fs::write(&path, &text)?;
+    Ok(path)
+}
+
+/// If the menu is open when a benchmark finishes, save its report under `logs\` and note it.
+fn poll_benchmark(s: &mut State) {
+    let Some((id, r)) = larp_gpu::overlay::perf::benchmark_last() else {
+        return;
+    };
+    if id <= s.menu.look.bench_seen {
+        return;
+    }
+    s.menu.look.bench_seen = id;
+    let summary = format!("{:.2} fps, 1% low {:.1} fps, 0.1% low {:.1} fps", r.fps_mean, fps_of_ms(r.ms_1pct_low), fps_of_ms(r.ms_0p1pct_low));
+    s.menu.note = Some(match write_benchmark(s, &r) {
+        Ok(path) => format!("{} {summary} · {}", t("look.bench.done"), path.display()),
+        Err(e) => format!("{} {summary} ({e})", t("look.bench.done")),
+    });
+}
+
 /// Shows the menu as it stands in the new look, from the next present on.
 /// False if it cannot be (the caller shows the classic panel).
 pub(super) fn show(s: &mut State) -> bool {
     if s.opts.is_empty() {
         return false;
     }
+    poll_benchmark(s);
     let v = view(s);
     // A first painting here, small, tells whether GDI paints at all.
     if paint(&v, 320, 180).is_none() {
@@ -2137,6 +2463,12 @@ fn click_at(s: &mut State, hits: &Hits, x: f32, y: f32) -> bool {
             crate::modules::lifecycle::exit_game();
             return true;
         }
+        // Lab rows with a single value are buttons: a click on the value at the
+        // right runs the row (profiles, restore, benchmark, diagnostics).
+        if matches!(row.item, Item::Profile(_) | Item::ProfileRestore | Item::Bench | Item::Diag) && x >= 600.0 {
+            act_on(s, CONFIRM);
+            return true;
+        }
         if let Some((x0, x1)) = row.slider
             && (x0..=x1).contains(&x)
         {
@@ -2716,7 +3048,7 @@ mod tests {
 
     fn blank_state() -> State {
         use crate::settings::{Opt, SETTINGS, file};
-        State {
+        let mut state = State {
             path: Default::default(),
             file: file::File::parse(""),
             opts: SETTINGS.iter().map(|def| Opt {
@@ -2726,7 +3058,10 @@ mod tests {
             manager: None,
             live: false,
             applied: false,
-        }
+        };
+        // The tests that walk every tab see the opt-in Lab and Advanced tabs.
+        menu::set_test_value(&mut state, lab::LAB_KEY, Some("1"));
+        state
     }
 
     #[test]
@@ -2840,6 +3175,51 @@ mod tests {
     }
 
     #[test]
+    fn the_lab_switch_shows_and_hides_its_tabs_at_once() {
+        let mut state = blank_state();
+        menu::set_test_value(&mut state, lab::LAB_KEY, None);
+        let hidden: Vec<&str> = tabs(&state).iter().map(|t| t.name).collect();
+        assert!(!hidden.contains(&"look.tab.lab"));
+        assert!(!hidden.contains(&"look.tab.advanced"), "the untested options hide with the Lab");
+        assert!(hidden.contains(&"look.tab.tested"), "the tested tab stays");
+        // The switch itself is a row of Display's menu section and always there.
+        let display = LAYOUT.iter().find(|(tab, _)| *tab == "look.tab.display").expect("display");
+        assert!(display.1.iter().any(|(title, keys)| *title == "look.section.menu" && keys.contains(&"*lab")));
+        // Turning the stored switch on shows the Lab tab and the untested Advanced tab at once.
+        menu::set_test_value(&mut state, lab::LAB_KEY, Some("1"));
+        let shown: Vec<&str> = tabs(&state).iter().map(|t| t.name).collect();
+        assert!(shown.contains(&"look.tab.lab"));
+        assert!(shown.contains(&"look.tab.advanced"));
+        let lab_at = shown.iter().position(|&n| n == "look.tab.lab").expect("lab tab");
+        let list = rows(&tabs(&state)[lab_at]);
+        for i in 0..lab::PROFILE_COUNT {
+            assert!(list.contains(&Item::Profile(i)), "profile {i} row");
+        }
+        assert!(list.contains(&Item::ProfileRestore));
+        assert!(list.contains(&Item::Bench));
+        assert!(list.contains(&Item::Diag));
+        // Turning it off again hides them again.
+        menu::set_test_value(&mut state, lab::LAB_KEY, None);
+        let hidden_again: Vec<&str> = tabs(&state).iter().map(|t| t.name).collect();
+        assert_eq!(hidden_again, hidden);
+    }
+
+    #[test]
+    fn the_sync_interval_row_is_behind_the_lab_switch() {
+        let mut state = blank_state();
+        let sync = state.opts.iter().position(|o| o.def.key == "sync_interval").expect("sync_interval option");
+        menu::set_test_value(&mut state, lab::LAB_KEY, None);
+        let hidden: Vec<Item> = tabs(&state).iter().flat_map(rows).collect();
+        assert!(!hidden.contains(&Item::Opt(sync)), "sync interval is hidden while the Lab is off");
+        menu::set_test_value(&mut state, lab::LAB_KEY, Some("1"));
+        let shown: Vec<Item> = tabs(&state).iter().flat_map(rows).collect();
+        assert_eq!(shown.iter().filter(|&&i| i == Item::Opt(sync)).count(), 1, "shown once, in Display's Output");
+        let display = &tabs(&state)[0];
+        let output = display.sections.iter().find(|s| s.title == "look.section.output").expect("output section");
+        assert!(output.items.contains(&Item::Opt(sync)));
+    }
+
+    #[test]
     fn every_tab_of_the_menu_paints_and_the_tested_tab_is_its_own() {
         let _turn = paint_lock();
         let mut state = blank_state();
@@ -2853,6 +3233,7 @@ mod tests {
                 "look.tab.controls",
                 "look.tab.hud",
                 "look.tab.memory",
+                "look.tab.lab",
                 "look.tab.tested",
                 "look.tab.advanced",
                 "look.tab.exit"
@@ -2974,8 +3355,8 @@ mod tests {
     #[test]
     fn the_advanced_tab_carries_the_untested_note_and_sliders_clamp_at_their_ends() {
         let mut state = blank_state();
-        assert_eq!(tabs(&state)[6].name, "look.tab.advanced");
-        state.menu.look.tab = 6;
+        assert_eq!(tabs(&state)[7].name, "look.tab.advanced");
+        state.menu.look.tab = 7;
         let v = view(&mut state);
         assert!(v.notes.iter().any(|n| n.contains(t("menu.page_about.untested"))), "{:?}", v.notes);
         // A slider stops at its ends on the keyboard too.

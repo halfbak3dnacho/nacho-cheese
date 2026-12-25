@@ -217,3 +217,51 @@ Final build `bin/larp.exe` 18,251,264 bytes SHA-256 `35625CB4216ADA61DE92C01D554
   repeated launch/exit cycles, including once on the **old v1.0.0 engine + stock replacements** (`old_exe_b`
   first attempt, kept as `old_exe_b_crash`); it is a pre-existing start-up burst/driver issue, not tied to
   FAST_FP or the adapted replacements, and stays on the watch list.
+
+## 2026-12-25 round 2 shader set and F10 Nacho Lab (RX 9060 XT)
+
+### Round 2 shader set (116 replacements)
+
+- 116 usable replacements ship in the tree (98 before + 18 new HLSLs from the round-2 catalog work;
+  see `CREDITS.md`): low-tier TL PBR standard/no-dir/sheen/translucency/NMB, adapted Tequila livery and
+  DeferredTexturedStdNC, and compact ABI drop-ins plus three compute shaders. All 18 validated offline
+  (`larp translate --validate --pipelines`) and the complete set accepted at launch (`usable=116`,
+  `refused=0`).
+- The first launch after the rebuild rebuilt the driver/warm manifest (`loaded_with_blob=3830` vs `6051`
+  on the next launch) and ran 30-32 fps with 39 `larp_gpu::regions` messages; the next warm launch
+  (bisect1/full, 20 s dwell) ran **36.75 fps / 27.3 ms** (window 36.2-38.9 fps, 3,136-3,244 draws), 0 errors.
+- Earlier same-session subset A/B (adapt-ab2, 20 s dwell, 12 s settle): `lowtl` +5.7% (37.65 fps @ 3,506),
+  `adaptA` +4.4% (37.20 @ 3,445), `adaptB` +3.4% (36.85 @ 3,619) vs base98 35.63 @ 3,677, all 0 errors.
+- Final build warm A/B (`2026-12-25-v120-ab`/`ab2`, exe `18FC4F25...`, new exe both arms, 20 s dwell, 12 s
+  settle): full 116 `full` **38.70 fps / 25.5 ms** @ 3,612 draws (window 36.4-40.0 fps); `base98` 37.98 / 26.0
+  @ 3,439 and `base98b` 37.42 / 26.25 @ 3,517 (mean 37.70 fps / 26.1 ms); 0 errors in clean arms. +2.7% fps
+  vs the base mean with ~3% more draws in the full arm. One earlier full-arm attempt (`v120-ab/full`) hit the
+  known pre-existing load-time device-removed crash (0x887A0005, "5 submissions sent ahead of 106 lists"),
+  then reran clean as `v120-ab2/full`.
+- `DEFAULT_FAST_FP_HASHES` is 40 hashes, adding `f8425d3c03df62a0` (CS_MatMulAlignedOperation, +1.6% in
+  matmul-fastfp A/B); `f16_bits` now uses the bit-exact `f16_short` sequence for non-FAST_FP programs.
+
+### F10 Nacho Lab (opt-in, off by default)
+
+- Switch: **Display -> Menu -> Nacho Lab (developer options)**, stored as `nacho_lab = 1` in
+  `menu_style.ini`; `LARP_MENU_LAB=1` forces it on. Toggling it shows/hides the **Nacho Lab** tab and the
+  untested **Advanced** tab live. While off, the untested options and the `sync_interval` row stay hidden
+  (new look and classic panel; the classic Untested page is skipped).
+- Ten live profiles (Max Low, Ultra Low, Very Low, Low, Medium, Standard, High, Very High, Ultra High,
+  Max High): 70 targets each, applied through the menu's own change path (frame-reset fields at the next
+  reset, env-fixed settings skipped), with a one-time save of pre-profile values and **Restore my settings**.
+  The Lab also holds the 10-second frame-time benchmark (`logs\nacho-benchmark.txt`) and diagnostics report
+  (`logs\nacho-diagnostics.txt`).
+- UI test `2026-12-25-lab-ui/lab-run2` (exe `A9458CD8...`; final build `18FC4F25...` differs only in the Restore-row help note, staging, 2560x1440 FSR 0.75): reached the world,
+  switch on -> Nacho Lab tab + `sync_interval` row appeared live, applied Max Low / Low / Max High (`Active`
+  marked), Restore returned `settings.ini` byte-identical to pre-run, switch off -> tabs hidden. Log:
+  `nacho_lab -> on`, `max_low applied, 69 settings`, `low applied, 69`, `max_high applied, 69`,
+  `restored 69 settings`, `nacho_lab -> off` (69 because `upscaler_mode` was fixed by
+  `LARP_UPSCALER_SCALE=0.75`).
+- Max High raised VRAM to 15,573 MB against the 14,717 MB layer budget during its frame reset (22
+  `larp_gpu::regions` messages at frame 5002 and a 3.0 s reset frame; no crash); after Restore VRAM was
+  10,395 MB with no further region messages, and the last one-second line read 28.3 fps at 3,388 draws
+  (the pre-F10 line was 37.0 fps at 3,591 draws; the session was not allowed to settle further).
+  Max Low and Low logged no region messages. The top profiles are experimental/opt-in.
+- Unit tests: `larp-hle` 454 passed (profiles valid/live/monotonic, apply/restore, switch persistence, sync
+  interval and classic untested gating, Lab tabs); `larp-core` i18n 13 passed (627 keys in 11 locales).

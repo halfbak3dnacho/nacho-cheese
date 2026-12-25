@@ -32,7 +32,7 @@ records them for licence compliance and provenance.
   `9ede21aa` on `perf/next`, reverted at `73f64e9d` after the RX 9060 XT A/B showed no measurable
   gain; kept on branch `perf/transition-runs-main` for reference.
 - VODKA v0.8.1 `fast_fp` optimizer pass, adapted as `FAST_FP` (`LARP_SHADER_OPT` bit 512, off by
-  default in the mask; scoped per program by the default-on 39-hash `LARP_FAST_FP_HASHES` hot list):
+  default in the mask; scoped per program by the default-on 40-hash `LARP_FAST_FP_HASHES` hot list):
   nearest-even f16 narrowing becomes the hardware `legacyF32ToF16` operation (round-toward-zero
   callers keep the exact sequence) and `v_max_f32`/`v_min_f32` use native `FMax`/`FMin`.
 - VODKA v0.8.1 replacement compute shaders `0908c3a85098c08c`, `6f225b641c5b0708` (with
@@ -45,13 +45,24 @@ records them for licence compliance and provenance.
   VODKA sidecar replacements that also need promoted SRVs / table SRVs / table UAVs are not
   included.
 - Tequila v0.6.0 (recompdev/tequila, GPL-3.0-or-later; adapted from VODKA v0.8.1) hand-written
-  replacement compute shaders, converted to this layer's replacement ABI (`promoted_abi.hlsli`:
+  replacement compute and pixel shaders, converted to this layer's replacement ABI (`promoted_abi.hlsli`:
   `t252` table lists, `t253` view shifts, `ResourceDescriptorHeap` views, `b0` user data):
-  `2dc364df5d3278b8` (FinalGather_0), `940c2635dc1312f4` (FinalGather_1),
+  compute `2dc364df5d3278b8` (FinalGather_0), `940c2635dc1312f4` (FinalGather_1),
   `34fb51b8a0312e82` (TemporalResolve), `fd46520032208bed` (LuminanceBilateralGrid),
-  `f0c91b4d2578f5bf` (GenerateMaterialMasks), `8cb27ccf2d50c606` (RadianceSpatialFilter). The
-  adapted HLSL headers state the source and the changes (binding preamble rewritten; 8x4 thread
-  group instead of the paired 8x8 form where the source paired two console groups).
+  `f0c91b4d2578f5bf` (GenerateMaterialMasks), `8cb27ccf2d50c606` (RadianceSpatialFilter);
+  pixel `6318f669e4f17d65` (PS_CompositeNMB, shared with the Nacho low-tier build's hand-written
+  version), `d9fcb8a4425fc59b` (DeferredTexturedStdNC), `a9a0b814cd938ec0` (TL PBR translucency),
+  `19acd330dacc8f32` / `2af15279e972b948` (vehicle livery deferred), `6539386abadf88c7`
+  (PropFoliageDeferredTo_GBuffer, user-data row bias fixed for this layer's 16-dword user data),
+  and the ABI drop-ins `43fc2af1f70920f1`, `43e24028d4a1faef`, `456f02b52910aabc`,
+  `e732a8b4bea4c0dd`, `64ea0f3428db6a24`, `2809db6c31de483d`, `9d1d228b02e56a96`,
+  `6697dff15287e544`. Adapted HLSL headers state the source and the changes.
+- Hand-written tiled-lighting replacements shared from the Nacho low-tier RDNA1 build (LumeGX):
+  `1cd9bc634417a981`, `48e74d16cbfa45e3`, `21e71a8255a23fba`, `78a7a69c077ecfdc` and their
+  `tl_pbr_*.hlsli` headers (same replacement ABI: `view_heap_layout.hlsli`, `t252`/`t253`, immediate
+  samplers s0..s4).
+- larp-more-better v0.8.1 (GPL-3.0-or-later; `emit/f16native.rs`): bit-exact short f32->f16 narrowing
+  (`f16_short` in `lower.rs`), replacing the longer software sequence for every exact-path narrowing.
 
 ## License notice
 

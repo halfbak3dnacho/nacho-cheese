@@ -50,6 +50,25 @@ On top of base `6a25ea8c`:
   `73f64e9d` after the RX 9060 XT daytime-traffic A/B showed no measurable gain (28.81 vs 28.44 fps
   mean, noise); branch `perf/transition-runs-main` kept for reference.
 
+## v1.2.0 release (2026-12-25)
+
+- Tag `nacho-cheese-v1.2.0` (main): adds 18 round-2 replacement HLSLs (116 usable replacements total:
+  low-tier TL PBR family, adapted Tequila livery/DeferredTexturedStdNC, compact ABI drop-ins and
+  compute shaders; `CREDITS.md`), bit-exact `f16_short` narrowing in `f16_bits` for non-FAST_FP
+  programs, default `LARP_FAST_FP_HASHES` hot list grown to 40 (adds CS_MatMulAlignedOperation
+  `f8425d3c03df62a0`), and the opt-in F10 **Nacho Lab** (`crates/larp-hle/src/settings/lab.rs`,
+  `look.rs`, `menu.rs`, `crates/larp-gpu/src/overlay/perf.rs`): Display -> Menu switch (kept as
+  `nacho_lab = 1` in `menu_style.ini`, `LARP_MENU_LAB=1` forces it) showing/hiding the Nacho Lab tab,
+  untested Advanced tab and sync-interval row live; ten live performance profiles (Max Low..Max High)
+  with pre-profile backup and Restore my settings; 10-second benchmark and diagnostics rows; docs and
+  locales updated (627 keys, 11 languages). Defaults keep full textures and no quality-lowering
+  profile. Built binaries: `bin/larp.exe` 18,350,592 bytes SHA-256
+  `18FC4F2546E25F7440A26A7EA09FA27D20D3D65560E9EB2F24AA0A09C990ED4A`; `Play Nacho Cheese.exe`
+  90,112 bytes SHA-256 `36AD53848342120039AB5381CAF9156E327C48A5C3557D3579C4AE489821571F`.
+- Release assets: `nacho-cheese-v1.2.0.zip`, `nacho-cheese-v1.2.0.sha256.txt`,
+  `nacho-cheese-v1.2.0-source.zip` (git archive of the tag). Package `bin/shader-replace` carries 116
+  usable replacements. Spot A/B measurements are in `docs/performance-notes.md` and the release notes.
+
 ## v1.1.0 release (2026-12-25)
 
 - Tag `nacho-cheese-v1.1.0` (main): v1.0.0 release plus work through `e160656a` on `perf/next`:

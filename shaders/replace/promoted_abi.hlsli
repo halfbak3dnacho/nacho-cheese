@@ -125,6 +125,11 @@ struct PromotedBuf
         Buffer<float4> b = ResourceDescriptorHeap[slot];
         return b.Load(i);
     }
+    float4 Load(uint i)
+    {
+        Buffer<float4> b = ResourceDescriptorHeap[slot];
+        return b.Load(i);
+    }
 };
 PromotedBuf promoted_buf(uint table, uint entry)
 {
@@ -154,12 +159,97 @@ struct PromotedTex
     float4 GatherAlpha(SamplerState s, float2 uv, int2 o) { return tex().GatherAlpha(s, uv, o); }
     float4 Gather(SamplerState s, float2 uv) { return tex().Gather(s, uv); }
     float4 Gather(SamplerState s, float2 uv, int2 o) { return tex().Gather(s, uv, o); }
+    float4 Sample(SamplerState s, float2 uv) { return tex().Sample(s, uv); }
+    float4 Sample(SamplerState s, float2 uv, int2 o) { return tex().Sample(s, uv, o); }
+    float4 SampleGrad(SamplerState s, float2 uv, float2 ddx, float2 ddy) { return tex().SampleGrad(s, uv, ddx, ddy); }
     float4 SampleLevel(SamplerState s, float2 uv, float lod) { return tex().SampleLevel(s, uv, lod); }
     float4 SampleLevel(SamplerState s, float2 uv, float lod, int2 o) { return tex().SampleLevel(s, uv, lod, o); }
 };
 PromotedTex promoted_tex(uint table, uint entry)
 {
     PromotedTex t;
+    t.slot = min(promoted_tbl_dword(table, entry), NULL_SLOT);
+    return t;
+}
+
+// A Texture2D<uint4> view.
+struct PromotedTex2DU
+{
+    uint slot;
+    Texture2D<uint4> tex() { Texture2D<uint4> t = ResourceDescriptorHeap[slot]; return t; }
+    uint4 Load(int3 p) { return tex().Load(p); }
+    uint4 Load(int3 p, int2 o) { return tex().Load(p, o); }
+};
+PromotedTex2DU promoted_tex2du(uint table, uint entry)
+{
+    PromotedTex2DU t;
+    t.slot = min(promoted_tbl_dword(table, entry), NULL_SLOT);
+    return t;
+}
+
+// A Texture2DArray<float4> view.
+struct PromotedTex2DArray
+{
+    uint slot;
+    Texture2DArray<float4> tex() { Texture2DArray<float4> t = ResourceDescriptorHeap[slot]; return t; }
+    float4 Load(int4 p) { return tex().Load(p); }
+    float4 Load(int4 p, int2 o) { return tex().Load(p, o); }
+    float4 Sample(SamplerState s, float3 uvw) { return tex().Sample(s, uvw); }
+    float4 SampleLevel(SamplerState s, float3 uvw, float lod) { return tex().SampleLevel(s, uvw, lod); }
+    float4 Gather(SamplerState s, float3 uvw) { return tex().Gather(s, uvw); }
+    uint3 GetDimensions() { uint w, h, n; tex().GetDimensions(w, h, n); return uint3(w, h, n); }
+};
+PromotedTex2DArray promoted_tex2darray(uint table, uint entry)
+{
+    PromotedTex2DArray t;
+    t.slot = min(promoted_tbl_dword(table, entry), NULL_SLOT);
+    return t;
+}
+
+// A Texture1D<float4> view.
+struct PromotedTex1D
+{
+    uint slot;
+    Texture1D<float4> tex() { Texture1D<float4> t = ResourceDescriptorHeap[slot]; return t; }
+    float4 Load(int2 p) { return tex().Load(p); }
+    float4 Sample(SamplerState s, float loc) { return tex().Sample(s, loc); }
+    float4 SampleLevel(SamplerState s, float loc, float lod) { return tex().SampleLevel(s, loc, lod); }
+};
+PromotedTex1D promoted_tex1d(uint table, uint entry)
+{
+    PromotedTex1D t;
+    t.slot = min(promoted_tbl_dword(table, entry), NULL_SLOT);
+    return t;
+}
+
+// A Texture3D<float4> view.
+struct PromotedTex3D
+{
+    uint slot;
+    Texture3D<float4> tex() { Texture3D<float4> t = ResourceDescriptorHeap[slot]; return t; }
+    float4 Load(int4 p) { return tex().Load(p); }
+    float4 Load(int4 p, int3 o) { return tex().Load(p, o); }
+    float4 Sample(SamplerState s, float3 uvw) { return tex().Sample(s, uvw); }
+    float4 SampleLevel(SamplerState s, float3 uvw, float lod) { return tex().SampleLevel(s, uvw, lod); }
+};
+PromotedTex3D promoted_tex3d(uint table, uint entry)
+{
+    PromotedTex3D t;
+    t.slot = min(promoted_tbl_dword(table, entry), NULL_SLOT);
+    return t;
+}
+
+// A Texture3D<uint4> view.
+struct PromotedTex3DU
+{
+    uint slot;
+    Texture3D<uint4> tex() { Texture3D<uint4> t = ResourceDescriptorHeap[slot]; return t; }
+    uint4 Load(int4 p) { return tex().Load(p); }
+    uint4 Load(int4 p, int3 o) { return tex().Load(p, o); }
+};
+PromotedTex3DU promoted_tex3du(uint table, uint entry)
+{
+    PromotedTex3DU t;
     t.slot = min(promoted_tbl_dword(table, entry), NULL_SLOT);
     return t;
 }
@@ -172,12 +262,28 @@ RWTexture2D<float4> promoted_uav(uint table, uint entry)
     return t;
 }
 
+// A RWTexture2D<uint> view (descriptor-table 32-bit texture UAV in the title's table).
+RWTexture2D<uint> promoted_uav_uint(uint table, uint entry)
+{
+    const uint slot = min(promoted_tbl_dword(table, entry), NULL_SLOT);
+    RWTexture2D<uint> t = ResourceDescriptorHeap[slot];
+    return t;
+}
+
 // A RWTexture3D<float4> view.
 RWTexture3D<float4> promoted_uav3d(uint table, uint entry)
 {
     const uint slot = min(promoted_tbl_dword(table, entry), NULL_SLOT);
     RWTexture3D<float4> t = ResourceDescriptorHeap[slot];
     return t;
+}
+
+// A RWByteAddressBuffer view (descriptor-table raw buffer UAV, shape `raw`).
+RWByteAddressBuffer promoted_rwraw(uint table, uint entry)
+{
+    const uint slot = min(promoted_tbl_dword(table, entry), NULL_SLOT);
+    RWByteAddressBuffer b = ResourceDescriptorHeap[slot];
+    return b;
 }
 
 // A RWBuffer<float4> view (descriptor-table buffer UAV, shape `buf`).

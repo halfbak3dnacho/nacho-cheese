@@ -5,11 +5,14 @@ source fork for running your own Xbox Series title files on Windows, tuned for a
 16 GB (RDNA 4)** with ray tracing kept on. It is the high-tier sibling of the
 [`nacho` low-tier build](https://github.com/halfbak3dnacho/nacho) (RDNA 1 / LumeGX 1.0.8).
 
-> **v1.0.0 release (2026-12-23).** First stable release of the Nacho Cheese high-tier build:
-> in-game tested on RX 9060 XT 16 GB (Windows 11) - launches, F10 Sol settings menu (new look
-> default), F9 performance card, shader replacements accepted. Download the package from the
-> [nacho-cheese-v1.0.0 release](https://github.com/halfbak3dnacho/nacho-cheese/releases/tag/nacho-cheese-v1.0.0);
-> this repository is the matching source. No performance claim is made.
+> **v1.2.0 release (2026-12-25).** Nacho Cheese high-tier build: 116 shader replacements, the
+> scoped fast-float pass (40 hot hashes) and bit-exact f16 short narrowing; opt-in **Nacho Lab**
+> in F10 (ten live performance profiles, 10-second benchmark, diagnostics, Restore my settings),
+> with untested options and sync interval hidden behind its switch. In-game tested on RX 9060 XT
+> 16 GB (Windows 11): launches, F10 Sol menu, F9 card, warm A/B measurements (see
+> `docs/performance-notes.md`). Download from the
+> [nacho-cheese-v1.2.0 release](https://github.com/halfbak3dnacho/nacho-cheese/releases/tag/nacho-cheese-v1.2.0);
+> this repository is the matching source. Spot measurements only; no broad benchmark claim.
 
 This repository contains **no game files, game assets, or ISOs**. You supply your own copy of
 the game. Not affiliated with Rockstar Games or Take-Two Interactive.
@@ -33,6 +36,18 @@ This fork includes:
 - Nacho Sol theme for the F10 settings menu and F9 performance overlay (charred night, warm
   cream, queso gold, salsa red and jalapeño green), plus the `launcher/` source for the
   Sol-themed `Play Nacho Cheese.exe` launcher and chip icon (`MakeIcon.cs`).
+- **Nacho Lab** (opt-in, off by default): a switch in **F10 → Display → Menu → Nacho Lab
+  (developer options)** turns on the Nacho Lab tab and the untested Advanced tab live (kept as
+  `nacho_lab = 1` in `menu_style.ini`; `LARP_MENU_LAB=1` forces it on). While off, the untested
+  options, the untested classic page and the sync-interval row are hidden. The Lab holds ten live
+  performance profiles (**Max Low, Ultra Low, Very Low, Low, Medium, Standard, High, Very High,
+  Ultra High, Max High**) that change their settings through the menu's own path, skip
+  environment-fixed settings, and save the pre-first-profile values for **Restore my settings**;
+  plus the 10-second frame-time benchmark (`logs\nacho-benchmark.txt`) and diagnostics report
+  (`logs\nacho-diagnostics.txt`). The low profiles lower render scale/texture detail/quality on
+  purpose and only exist behind this switch; the default build keeps its full-texture profile.
+  The highest profiles can push a 16 GB card over budget and show layer memory-pressure warnings;
+  Restore puts the previous settings back.
 - Launcher auto profile: on Play, `Play Nacho Cheese.exe` detects the GPU and VRAM and applies
   **High** (3840x2160, FSR 0.5; RX 9070/7900 family, RTX 4070 Ti/4080/4090, RTX 5070/5080/5090),
   **Standard desktop 10 GiB+** (2560x1440, FSR 0.75; e.g. RX 9060 XT 16 GB) or the **low**

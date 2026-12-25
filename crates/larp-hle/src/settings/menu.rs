@@ -215,6 +215,21 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
     }
 }
 
+/// Sets a value of the menu's own file in memory only (tests): no file is written.
+#[cfg(test)]
+pub(super) fn set_test_value(s: &mut State, key: &str, to: Option<&str>) {
+    let mut v = values(s);
+    match to {
+        Some(to) => {
+            v.insert(key.to_owned(), to.to_owned());
+        }
+        None => {
+            v.remove(key);
+        }
+    }
+    s.menu.values = Some(v);
+}
+
 /// Whether the classic panel is shown: only when the menu file asks for it
 /// (`style = classic`). The new look is the default; `switch_style` keeps
 /// the choice in the file, and `M` toggles either way.
@@ -275,12 +290,43 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
     let mut list: Vec<usize> = (0..s.opts.len())
         .filter(|&i| s.opts[i].def.page == target)
         .collect();
+    // Developer settings are behind the Nacho Lab switch in the new look too:
+    // sync interval and the whole Untested page stay out of the classic panel
+    // while the switch is off.
+    if !super::lab::enabled(s) {
+        if page == TAB_PICTURE {
+            list.retain(|&i| s.opts[i].def.key != "sync_interval");
+        } else if page == TAB_UNTESTED {
+            list.clear();
+        }
+    }
     // The first page ends with the menu's style (the way to the new look) and
     // the export and import of the settings.
     if page == TAB_PICTURE {
         list.extend([STYLE_ROW, EXPORT_ROW, IMPORT_ROW, RECOMMEND_ROW]);
     }
     list
+}
+
+/// Whether a classic page is shown: the Untested page is behind the Nacho Lab switch.
+fn tab_visible(s: &State, page: usize) -> bool {
+    page != TAB_UNTESTED || super::lab::enabled(s)
+}
+
+/// The next classic page in `forward` order, skipping the Untested page while hidden.
+fn cycle_page(s: &State, page: usize, forward: bool) -> usize {
+    let mut p = page;
+    for _ in 0..PAGE_COUNT {
+        p = if forward {
+            (p + 1) % PAGE_COUNT
+        } else {
+            (p + PAGE_COUNT - 1) % PAGE_COUNT
+        };
+        if tab_visible(s, p) {
+            return p;
+        }
+    }
+    page
 }
 
 /// The menu's style as a row of the classic panel (not one of the options).
@@ -603,6 +649,9 @@ fn act_on(s: &mut State, act: u32) {
         super::look::act_on(s, act);
         return;
     }
+    if !tab_visible(s, s.menu.page) {
+        s.menu.page = TAB_PICTURE;
+    }
     let page = s.menu.page;
     if page == TAB_CONTROLS {
         act_on_controls(s, act);
@@ -648,9 +697,9 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & DOWN != 0 {
         s.menu.cursor[page] = (at + 1) % list.len();
     } else if act & (LEFT | PREV_PAGE) != 0 {
-        s.menu.page = (page + PAGE_COUNT - 1) % PAGE_COUNT;
+        s.menu.page = cycle_page(s, page, false);
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
-        s.menu.page = (page + 1) % PAGE_COUNT;
+        s.menu.page = cycle_page(s, page, true);
     } else if act & CONFIRM != 0 && !special(o) {
         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
             Some(var) => {
@@ -872,9 +921,9 @@ fn act_on_controls(s: &mut State, act: u32) {
     } else if act & DOWN != 0 {
         s.menu.cursor[TAB_CONTROLS] = (at + 1) % rows.len();
     } else if act & (LEFT | PREV_PAGE) != 0 {
-        s.menu.page = (TAB_CONTROLS + PAGE_COUNT - 1) % PAGE_COUNT;
+        s.menu.page = cycle_page(s, TAB_CONTROLS, false);
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
-        s.menu.page = (TAB_CONTROLS + 1) % PAGE_COUNT;
+        s.menu.page = cycle_page(s, TAB_CONTROLS, true);
     } else if act & CONFIRM != 0 {
         match cur {
             ControlRow::Enabled if mouse::controls_mode() == mouse::ControlsMode::Pad => {
@@ -1043,15 +1092,20 @@ const PAGE_NAMES: [&str; 4] = [
     "menu.page.untested",
 ];
 
-fn title_row(page: usize) -> Row {
+fn title_row(s: &State, page: usize) -> Row {
     let mut title = vec![span(1, larp_core::i18n::text("menu.title"), Tone::Heading)];
-    let page_names = PAGE_NAMES.map(larp_core::i18n::text);
+    let page_names: Vec<(usize, &str)> = PAGE_NAMES
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| tab_visible(s, i))
+        .map(|(i, &key)| (i, larp_core::i18n::text(key)))
+        .collect();
     let tabs_width: u16 = page_names
         .iter()
-        .map(|name| larp_core::i18n::display_width(name) as u16 + 4)
+        .map(|(_, name)| larp_core::i18n::display_width(name) as u16 + 4)
         .sum();
     let mut column = (COLUMNS - 2).saturating_sub(tabs_width);
-    for (i, name) in page_names.iter().enumerate() {
+    for &(i, name) in &page_names {
         let tone = if i == page { Tone::Value } else { Tone::Dim };
         let text = if i == page {
             format!("[{name}]")
@@ -1141,7 +1195,7 @@ fn show_controls(s: &State) {
     let at = s.menu.cursor[TAB_CONTROLS].min(list.len().saturating_sub(1));
     let top = s.menu.top[TAB_CONTROLS];
     let mut rows = Vec::new();
-    rows.push(title_row(TAB_CONTROLS));
+    rows.push(title_row(s, TAB_CONTROLS));
     rows.push(row(
         Band::Plain,
         vec![
@@ -1281,7 +1335,7 @@ fn show(s: &mut State) {
 
 /// The classic panel for the menu as it stands.
 fn show_classic(s: &State) {
-    let page = s.menu.page;
+    let page = if tab_visible(s, s.menu.page) { s.menu.page } else { TAB_PICTURE };
     if page == TAB_CONTROLS {
         show_controls(s);
         return;
@@ -1290,7 +1344,7 @@ fn show_classic(s: &State) {
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let top = s.menu.top[page];
     let mut rows = Vec::new();
-    rows.push(title_row(page));
+    rows.push(title_row(s, page));
     let about_page = match page {
         TAB_PICTURE => larp_core::i18n::text("menu.page_about.picture"),
         TAB_TESTED => larp_core::i18n::text("menu.page_about.tested"),
@@ -1451,6 +1505,43 @@ mod page_name_tests {
                 "{key} is in no locale"
             );
         }
+    }
+
+    #[test]
+    fn the_classic_untested_page_and_sync_interval_are_behind_the_lab_switch() {
+        let opts = SETTINGS
+            .iter()
+            .map(|def| super::super::Opt {
+                def,
+                wanted: None,
+                running: None,
+                queued: None,
+                title: None,
+                env: None,
+            })
+            .collect();
+        let mut s = super::super::State {
+            path: std::path::PathBuf::new(),
+            file: super::super::file::File::parse(""),
+            opts,
+            menu: Default::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        super::super::menu::set_test_value(&mut s, super::super::lab::LAB_KEY, None);
+        assert!(on_page(&s, super::TAB_UNTESTED).is_empty(), "untested page hidden while the Lab is off");
+        let picture_keys = |s: &super::super::State| -> Vec<&'static str> {
+            on_page(s, super::TAB_PICTURE)
+                .into_iter()
+                .filter(|&i| i < SETTINGS.len())
+                .map(|i| s.opts[i].def.key)
+                .collect()
+        };
+        assert!(!picture_keys(&s).contains(&"sync_interval"), "sync interval hidden while the Lab is off");
+        super::super::menu::set_test_value(&mut s, super::super::lab::LAB_KEY, Some("1"));
+        assert!(!on_page(&s, super::TAB_UNTESTED).is_empty(), "untested page shown with the Lab on");
+        assert!(picture_keys(&s).contains(&"sync_interval"), "sync interval shown with the Lab on");
     }
 
     #[test]

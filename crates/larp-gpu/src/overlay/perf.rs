@@ -12,7 +12,8 @@
 //! line's per-second figures ([`second`]) and the system's memory queries; no lock of the
 //! submission path is taken) and sent to its painting thread.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::Instant;
 
 /// The panel's size: off, small or medium.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -161,6 +162,142 @@ static PRESENTS: AtomicU64 = AtomicU64::new(0);
 /// A swap chain present was made.
 pub(crate) fn presented() {
     PRESENTS.fetch_add(1, Ordering::Relaxed);
+    benchmark_present();
+}
+
+/// A finished benchmark's numbers: presented frame intervals over the requested seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BenchmarkResult {
+    /// Seconds the run actually lasted (first present to the finishing present).
+    pub seconds: f32,
+    /// Frame intervals recorded (presented frames after the first).
+    pub frames: u32,
+    /// Mean frame rate of the recorded intervals (`1000 / ms_mean`).
+    pub fps_mean: f32,
+    pub ms_mean: f32,
+    pub ms_median: f32,
+    /// Mean of the slowest 1 % of intervals, None under 100 frames.
+    pub ms_1pct_low: Option<f32>,
+    /// Mean of the slowest 0.1 % of intervals, None under 100 frames.
+    pub ms_0p1pct_low: Option<f32>,
+    /// Longest interval.
+    pub ms_max: f32,
+}
+
+struct Bench {
+    id: u64,
+    duration_s: f32,
+    started: Instant,
+    last: Option<Instant>,
+    times: Vec<f32>,
+}
+
+static BENCH: std::sync::Mutex<Option<Bench>> = std::sync::Mutex::new(None);
+static BENCH_DONE: std::sync::Mutex<Option<(u64, BenchmarkResult)>> = std::sync::Mutex::new(None);
+static BENCH_SEQ: AtomicU64 = AtomicU64::new(0);
+static BENCH_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Starts a benchmark over the next `seconds` (1 to 120) of presented frames. Its result is
+/// published by [`benchmark_last`] when it finishes; starting another replaces the run.
+pub fn benchmark_start(seconds: f32) {
+    let seconds = if seconds.is_finite() { seconds.clamp(1.0, 120.0) } else { 10.0 };
+    let id = BENCH_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    if let Ok(mut slot) = BENCH.lock() {
+        *slot = Some(Bench {
+            id,
+            duration_s: seconds,
+            started: Instant::now(),
+            last: None,
+            times: Vec::with_capacity((seconds * 120.0) as usize),
+        });
+        BENCH_ACTIVE.store(true, Ordering::Release);
+    }
+}
+
+/// The running benchmark's progress: `(elapsed seconds, duration seconds)`, None when idle.
+pub fn benchmark_running() -> Option<(f32, f32)> {
+    if !BENCH_ACTIVE.load(Ordering::Acquire) {
+        return None;
+    }
+    let slot = BENCH.lock().ok()?;
+    let run = slot.as_ref()?;
+    Some((
+        run.started.elapsed().as_secs_f32().min(run.duration_s),
+        run.duration_s,
+    ))
+}
+
+/// The last finished benchmark: its id (increases with every start) and numbers.
+pub fn benchmark_last() -> Option<(u64, BenchmarkResult)> {
+    BENCH_DONE.lock().ok().and_then(|done| *done)
+}
+
+fn bench_result(seconds: f32, times: &[f32]) -> BenchmarkResult {
+    let frames = times.len();
+    if frames == 0 {
+        return BenchmarkResult {
+            seconds,
+            frames: 0,
+            fps_mean: 0.0,
+            ms_mean: 0.0,
+            ms_median: 0.0,
+            ms_1pct_low: None,
+            ms_0p1pct_low: None,
+            ms_max: 0.0,
+        };
+    }
+    let sum: f32 = times.iter().sum();
+    let mean = sum / frames as f32;
+    let mut sorted = times.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let median = if frames % 2 == 1 {
+        sorted[frames / 2]
+    } else {
+        (sorted[frames / 2 - 1] + sorted[frames / 2]) * 0.5
+    };
+    let lows = frame_lows(times.iter().copied());
+    BenchmarkResult {
+        seconds,
+        frames: frames as u32,
+        fps_mean: if mean > 0.0 { 1000.0 / mean } else { 0.0 },
+        ms_mean: mean,
+        ms_median: median,
+        ms_1pct_low: lows.map(|l| l[0]),
+        ms_0p1pct_low: lows.map(|l| l[1]),
+        ms_max: sorted[frames - 1],
+    }
+}
+
+fn benchmark_present() {
+    if !BENCH_ACTIVE.load(Ordering::Acquire) {
+        return;
+    }
+    let Ok(mut slot) = BENCH.lock() else {
+        return;
+    };
+    let Some(run) = slot.as_mut() else {
+        BENCH_ACTIVE.store(false, Ordering::Release);
+        return;
+    };
+    let now = Instant::now();
+    if let Some(last) = run.last {
+        let ms = now.duration_since(last).as_secs_f32() * 1000.0;
+        if ms.is_finite() && ms >= 0.0 {
+            run.times.push(ms);
+        }
+    }
+    run.last = Some(now);
+    let elapsed = now.duration_since(run.started).as_secs_f32();
+    if elapsed >= run.duration_s {
+        let id = run.id;
+        let times = std::mem::take(&mut run.times);
+        let result = bench_result(elapsed, &times);
+        *slot = None;
+        BENCH_ACTIVE.store(false, Ordering::Release);
+        if let Ok(mut done) = BENCH_DONE.lock() {
+            *done = Some((id, result));
+        }
+    }
 }
 
 /// The frame line's figures of its last second, as f32 bits (NaN before
@@ -195,6 +332,22 @@ pub(super) fn frame_lows(times: impl ExactSizeIterator<Item = f32>) -> Option<[f
     let tail = &mut samples[..one];
     tail.sort_unstable_by(descending);
     Some([tail.iter().sum::<f32>() / one as f32, tail[..tenth].iter().sum::<f32>() / tenth as f32, tail[0]])
+}
+
+#[cfg(test)]
+#[test]
+fn bench_result_computes_rate_median_and_lows() {
+    let times: Vec<f32> = (1..=200).map(|i| i as f32).collect();
+    let r = bench_result(2.0, &times);
+    assert_eq!(r.frames, 200);
+    assert!((r.ms_mean - 100.5).abs() < 1e-4);
+    assert!((r.fps_mean - 1000.0 / 100.5).abs() < 1e-4);
+    assert!((r.ms_median - 100.5).abs() < 1e-4);
+    assert!((r.ms_1pct_low.unwrap() - 199.5).abs() < 1e-4);
+    assert!((r.ms_0p1pct_low.unwrap() - 200.0).abs() < 1e-4);
+    assert_eq!(r.ms_max, 200.0);
+    let empty = bench_result(1.0, &[]);
+    assert_eq!((empty.frames, empty.fps_mean, empty.ms_1pct_low), (0, 0.0, None));
 }
 
 #[cfg(test)]
